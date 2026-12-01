@@ -144,6 +144,20 @@ export const mercIndentService = {
     const res = await api.post<any>('/api/merc-indents/sync');
     return res?.data && res.data.success !== undefined ? res.data : res;
   },
+
+  liveSyncFromMerc: async (indentId?: string): Promise<{
+    success: boolean;
+    indentsChecked: number;
+    indentsUpdated: number;
+    itemsUpdated: number;
+    message: string;
+  }> => {
+    const endpoint = indentId
+      ? `/api/merc-indents/${indentId}/live-sync`
+      : '/api/merc-indents/live-sync';
+    const res = await api.post<any>(endpoint);
+    return res?.data && res.data.success !== undefined ? res.data : res;
+  },
 };
 
 export default mercIndentService;

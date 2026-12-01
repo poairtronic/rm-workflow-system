@@ -58,6 +58,7 @@ export function MercIndentIssueDetail() {
   const [formStates, setFormStates] = useState<Record<string, LineItemFormState>>({});
   const [allBins, setAllBins] = useState<Bin[]>([]);
   const [loadingBins, setLoadingBins] = useState(false);
+  const [isLiveSyncing, setIsLiveSyncing] = useState(false);
 
   // 1. Fetch full detail of indent with suggested products and bins
   const {
@@ -550,6 +551,37 @@ export function MercIndentIssueDetail() {
         subtitle="Inline material issuance and live inventory tracking for production indents"
         actionSlot={
           <div className="flex items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={isLiveSyncing}
+              onClick={async () => {
+                if (!id) return;
+                try {
+                  setIsLiveSyncing(true);
+                  const res = await mercIndentService.liveSyncFromMerc(id);
+                  if (res?.itemsUpdated && res.itemsUpdated > 0) {
+                    toast.success(res.message || `Live synced ${res.itemsUpdated} line item(s) from MERC!`);
+                  } else {
+                    toast.success(res?.message || 'All RM line items in this indent are up to date.');
+                  }
+                  await Promise.all([
+                    queryClient.invalidateQueries({ queryKey: ['merc-indent-full', id] }),
+                    queryClient.invalidateQueries({ queryKey: ['merc-indents'] }),
+                  ]);
+                  refetch();
+                } catch (err: any) {
+                  toast.error(err?.response?.data?.message || err?.message || 'Live sync from MERC failed');
+                } finally {
+                  setIsLiveSyncing(false);
+                }
+              }}
+              className="flex items-center gap-1.5 text-xs font-semibold"
+              title="Sync Admin-edited product name, qty, UOM, and specs for existing RM line items only"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLiveSyncing ? 'animate-spin' : ''}`} />
+              {isLiveSyncing ? 'Syncing...' : 'Live Sync'}
+            </Button>
             {renderStatusBadge(indent.status || 'PENDING')}
             {indent.status !== 'ISSUED' && (
               <Button

@@ -62,6 +62,30 @@ export class MercIndentController {
     return this.mercIndentService.syncFromMerc();
   }
 
+  @Post('merc-indents/live-sync')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(
+    UserRole.STORES,
+    UserRole.ADMIN,
+    UserRole.SENIOR_MANAGER,
+    UserRole.GENERAL_MANAGER,
+  )
+  async liveSyncAllExisting() {
+    return this.mercIndentService.liveSyncExistingItems();
+  }
+
+  @Post('merc-indents/:id/live-sync')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(
+    UserRole.STORES,
+    UserRole.ADMIN,
+    UserRole.SENIOR_MANAGER,
+    UserRole.GENERAL_MANAGER,
+  )
+  async liveSyncOneIndent(@Param('id') id: string) {
+    return this.mercIndentService.liveSyncExistingItems(id);
+  }
+
   @Post('merc-indents/products/create-and-stock')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(UserRole.STORES, UserRole.ADMIN)

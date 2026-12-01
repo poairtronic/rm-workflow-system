@@ -1450,6 +1450,216 @@ export class MercIndentService implements OnModuleInit {
   }
 
   /**
+   * On-demand Live Sync: updates ONLY existing, non-soft-deleted RM indents and
+   * their existing, non-soft-deleted line items with Admin-edited fields from MERC.
+   * Never inserts new indents/line items and never touches soft-deleted records.
+   */
+  async liveSyncExistingItems(indentRecordId?: string): Promise<{
+    success: boolean;
+    indentsChecked: number;
+    indentsUpdated: number;
+    itemsUpdated: number;
+    message: string;
+  }> {
+    const mercBase = this.getMercBaseUrl();
+    const mercSecret = this.getMercSecret();
+
+    let incomingIndents: any[] = [];
+    try {
+      const res = await fetch(`${mercBase}/api/internal/indents/pending`, {
+        method: 'GET',
+        headers: {
+          'x-internal-secret': mercSecret,
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+
+      if (!res.ok) {
+        throw new Error(`MERC returned HTTP ${res.status}`);
+      }
+
+      const body: any = await res.json();
+      const parsed = Array.isArray(body) ? body : body?.data ?? [];
+      incomingIndents = Array.isArray(parsed) ? parsed : [];
+    } catch (err: any) {
+      this.logger.warn(`[MERC-Live-Sync] Failed to fetch from MERC: ${err?.message}`);
+      throw new BadRequestException(
+        `Unable to reach MERC for live sync: ${err?.message || 'Unknown error'}`,
+      );
+    }
+
+    const mercByIndentId = new Map<string, any>();
+    for (const inc of incomingIndents) {
+      if (inc?.indentId) {
+        mercByIndentId.set(String(inc.indentId), inc);
+      }
+    }
+
+    const whereIndent: any = { isDeleted: false };
+    if (indentRecordId) {
+      whereIndent.id = indentRecordId;
+    }
+
+    const rmIndents = await this.mercIndentPendingRepo.find({
+      where: whereIndent,
+    });
+
+    let indentsUpdated = 0;
+    let itemsUpdated = 0;
+
+    for (const rmIndent of rmIndents) {
+      const incIndent = mercByIndentId.get(String(rmIndent.indentId));
+      if (!incIndent) continue;
+
+      let indentChanged = false;
+      if (incIndent.poNumber !== undefined && (incIndent.poNumber || null) !== (rmIndent.poNumber || null)) {
+        rmIndent.poNumber = incIndent.poNumber || null;
+        indentChanged = true;
+      }
+      if (incIndent.customerName !== undefined && (incIndent.customerName || null) !== (rmIndent.customerName || null)) {
+        rmIndent.customerName = incIndent.customerName || null;
+        indentChanged = true;
+      }
+      if (incIndent.layoutNumber !== undefined && (incIndent.layoutNumber || null) !== (rmIndent.layoutNumber || null)) {
+        rmIndent.layoutNumber = incIndent.layoutNumber || null;
+        indentChanged = true;
+      }
+      if (incIndent.mercCurrentState && incIndent.mercCurrentState !== rmIndent.mercCurrentState) {
+        rmIndent.mercCurrentState = incIndent.mercCurrentState;
+        indentChanged = true;
+      }
+
+      const incLines: any[] = Array.isArray(incIndent.lineItems) ? incIndent.lineItems : [];
+      const incLineByMercItemId = new Map<string, any>();
+      for (const l of incLines) {
+        if (l?.mercItemId) {
+          incLineByMercItemId.set(String(l.mercItemId), l);
+        }
+      }
+
+      // Only active (non-soft-deleted) line items already in RM
+      const activeLines = await this.mercIndentLineItemRepo.find({
+        where: { mercIndentPendingId: rmIndent.id, isDeleted: false },
+      });
+
+      let anyLineChanged = false;
+
+      for (const line of activeLines) {
+        const inc = incLineByMercItemId.get(String(line.mercItemId));
+        if (!inc) continue;
+
+        let lineChanged = false;
+
+        if (typeof inc.name === 'string' && inc.name.trim() && inc.name.trim() !== line.name) {
+          line.name = inc.name.trim();
+          lineChanged = true;
+        }
+        if (typeof inc.itemType === 'string' && inc.itemType.trim() && inc.itemType.trim() !== line.itemType) {
+          line.itemType = inc.itemType.trim();
+          lineChanged = true;
+        }
+        if (inc.unit !== undefined && (inc.unit || null) !== (line.unit || null)) {
+          line.unit = inc.unit || null;
+          lineChanged = true;
+        }
+        if (inc.material !== undefined && (inc.material || null) !== (line.material || null)) {
+          line.material = inc.material || null;
+          lineChanged = true;
+        }
+        if (inc.shape !== undefined && (inc.shape || null) !== (line.shape || null)) {
+          line.shape = inc.shape || null;
+          lineChanged = true;
+        }
+        if (inc.vendorName !== undefined && (inc.vendorName || null) !== (line.vendorName || null)) {
+          line.vendorName = inc.vendorName || null;
+          lineChanged = true;
+        }
+        if (inc.source !== undefined && (inc.source || null) !== (line.source || null)) {
+          line.source = inc.source || null;
+          lineChanged = true;
+        }
+
+        const numField = (val: any): number | null =>
+          val != null && val !== '' && Number.isFinite(Number(val)) ? Number(val) : null;
+
+        const incLength = numField(inc.lengthMm ?? inc.length);
+        if (incLength !== (line.lengthMm != null ? Number(line.lengthMm) : null)) {
+          line.lengthMm = incLength;
+          lineChanged = true;
+        }
+        const incWidth = numField(inc.widthMm ?? inc.width);
+        if (incWidth !== (line.widthMm != null ? Number(line.widthMm) : null)) {
+          line.widthMm = incWidth;
+          lineChanged = true;
+        }
+        const incHeight = numField(inc.heightMm ?? inc.height);
+        if (incHeight !== (line.heightMm != null ? Number(line.heightMm) : null)) {
+          line.heightMm = incHeight;
+          lineChanged = true;
+        }
+        const incDiameter = numField(inc.diameterMm ?? inc.diameter);
+        if (incDiameter !== (line.diameterMm != null ? Number(line.diameterMm) : null)) {
+          line.diameterMm = incDiameter;
+          lineChanged = true;
+        }
+
+        if (inc.quantityRequired != null && Number.isFinite(Number(inc.quantityRequired))) {
+          const newReq = Number(inc.quantityRequired);
+          const oldReq = Number(line.quantityRequired || 0);
+          if (newReq !== oldReq) {
+            line.quantityRequired = newReq;
+            const issued = Number(line.quantityIssued || 0);
+            if (issued >= newReq && newReq > 0) {
+              line.status = 'ISSUED';
+            } else if (issued > 0) {
+              line.status = 'PARTIAL';
+            } else {
+              line.status = 'PENDING';
+            }
+            lineChanged = true;
+          }
+        }
+
+        if (lineChanged) {
+          await this.mercIndentLineItemRepo.save(line);
+          itemsUpdated++;
+          anyLineChanged = true;
+        }
+      }
+
+      if (anyLineChanged && activeLines.length > 0) {
+        const allIssued = activeLines.every((l) => l.status === 'ISSUED');
+        const anyIssuedOrPartial = activeLines.some(
+          (l) => l.status === 'ISSUED' || l.status === 'PARTIAL' || Number(l.quantityIssued || 0) > 0,
+        );
+        const nextStatus = allIssued ? 'ISSUED' : anyIssuedOrPartial ? 'PARTIAL' : 'PENDING';
+        if (rmIndent.status !== nextStatus) {
+          rmIndent.status = nextStatus;
+          indentChanged = true;
+        }
+      }
+
+      if (indentChanged) {
+        await this.mercIndentPendingRepo.save(rmIndent);
+        indentsUpdated++;
+      } else if (anyLineChanged) {
+        indentsUpdated++;
+      }
+    }
+
+    return {
+      success: true,
+      indentsChecked: rmIndents.length,
+      indentsUpdated,
+      itemsUpdated,
+      message:
+        itemsUpdated > 0
+          ? `Live synced ${itemsUpdated} line item(s) across ${indentsUpdated} indent(s) from MERC.`
+          : 'All existing RM line items are already up to date with MERC.',
+    };
+  }
+
+  /**
    * Short-close a MERC line item without further inventory movements.
    * Marks line item as ISSUED and updates indent status accordingly.
    */

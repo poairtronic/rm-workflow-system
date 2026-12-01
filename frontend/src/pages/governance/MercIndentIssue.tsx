@@ -23,6 +23,7 @@ export function MercIndentIssue() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isLiveSyncing, setIsLiveSyncing] = useState(false);
 
   // 1. Fetch MERC Indents summary list
   const {
@@ -86,6 +87,27 @@ export function MercIndentIssue() {
     } finally {
       setIsSyncing(false);
       refetch();
+    }
+  };
+
+  const handleLiveSync = async () => {
+    try {
+      setIsLiveSyncing(true);
+      const res = await mercIndentService.liveSyncFromMerc();
+      if (res?.itemsUpdated && res.itemsUpdated > 0) {
+        toast.success(res.message || `Live synced ${res.itemsUpdated} line item(s) from MERC!`);
+      } else {
+        toast.success(res?.message || 'All existing RM line items are up to date with MERC.');
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['merc-indents'] }),
+        queryClient.invalidateQueries({ queryKey: ['merc-indent-full'] }),
+      ]);
+      refetch();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || err?.message || 'Live sync from MERC failed');
+    } finally {
+      setIsLiveSyncing(false);
     }
   };
 
@@ -264,16 +286,29 @@ export function MercIndentIssue() {
         title="MERC Indent Issue"
         subtitle="Issue materials from RM stock against MERC production indents"
         actionSlot={
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={isSyncing}
-            onClick={handleSyncAndRefresh}
-            className="flex items-center gap-2 border border-slate-300 dark:border-slate-700 font-semibold"
-          >
-            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-emerald-500' : ''}`} />
-            {isSyncing ? 'Syncing...' : 'Refresh & Sync MERC'}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={isLiveSyncing || isSyncing}
+              onClick={handleLiveSync}
+              className="flex items-center gap-2 font-semibold"
+              title="Sync Admin-edited product name, qty, UOM, and specs for existing RM line items only"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLiveSyncing ? 'animate-spin' : ''}`} />
+              {isLiveSyncing ? 'Live Syncing...' : 'Live Sync'}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isSyncing || isLiveSyncing}
+              onClick={handleSyncAndRefresh}
+              className="flex items-center gap-2 border border-slate-300 dark:border-slate-700 font-semibold"
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-emerald-500' : ''}`} />
+              {isSyncing ? 'Syncing...' : 'Refresh & Sync MERC'}
+            </Button>
+          </div>
         }
       />
 
