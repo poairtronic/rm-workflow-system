@@ -6,7 +6,12 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
+import { UserRole } from '../auth/enums/role.enum.js';
+import { PurchaseOrder } from '../po/entities/po.entity.js';
+import { Customer } from '../customers/entities/customer.entity.js';
+import { SalesOrderComponent } from '../sc/entities/sc.entity.js';
 
 describe('RmService', () => {
   let service: RmService;
@@ -38,7 +43,10 @@ describe('RmService', () => {
       release: vi.fn(),
       manager: {
         findOne: vi.fn(),
-        save: vi.fn((type, x) => x),
+        find: vi.fn().mockResolvedValue([]),
+        count: vi.fn().mockResolvedValue(0),
+        create: vi.fn((_entity, x) => ({ id: 'created-1', ...x })),
+        save: vi.fn((typeOrEntity, x) => Promise.resolve(x ?? typeOrEntity)),
       },
     };
 
@@ -95,5 +103,96 @@ describe('RmService', () => {
     queryRunnerMockRef.manager.findOne.mockResolvedValue(rm);
 
     await expect(service.submitRm('rm-1')).rejects.toThrow(BadRequestException);
+  });
+
+  describe('updateDraftRm PO number & customer handling', () => {
+    it('allows Admin to rename poNumber even when non-DRAFT SCs exist', async () => {
+      const po = { id: 'po-1', poNumber: 'PO-OLD', customerId: null };
+      queryRunnerMockRef.manager.findOne
+        .mockResolvedValueOnce(po) // PurchaseOrder by id
+        .mockResolvedValueOnce(null); // duplicate check
+      queryRunnerMockRef.manager.count.mockResolvedValueOnce(2);
+      vi.spyOn(service, 'getDraftRmByPo').mockResolvedValue({ poNumber: 'PO-NEW' } as any);
+
+      await service.updateDraftRm(
+        'po-1',
+        { poNumber: ' PO-NEW ', scs: [] } as any,
+        { userId: 'admin-1', role: UserRole.ADMIN },
+      );
+
+      expect(po.poNumber).toBe('PO-NEW');
+      expect(queryRunnerMockRef.manager.save).toHaveBeenCalledWith(po);
+      expect(queryRunnerMockRef.commitTransaction).toHaveBeenCalled();
+    });
+
+    it('blocks non-Admin from renaming poNumber when non-DRAFT SCs exist', async () => {
+      const po = { id: 'po-1', poNumber: 'PO-OLD', customerId: null };
+      queryRunnerMockRef.manager.findOne.mockResolvedValueOnce(po);
+      queryRunnerMockRef.manager.count.mockResolvedValueOnce(1);
+
+      await expect(
+        service.updateDraftRm(
+          'po-1',
+          { poNumber: 'PO-NEW', scs: [] } as any,
+          { userId: 'des-1', role: UserRole.DESIGNER },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(queryRunnerMockRef.rollbackTransaction).toHaveBeenCalled();
+    });
+
+    it('allows non-Admin to rename poNumber when all SCs are DRAFT', async () => {
+      const po = { id: 'po-1', poNumber: 'PO-OLD', customerId: null };
+      queryRunnerMockRef.manager.findOne
+        .mockResolvedValueOnce(po)
+        .mockResolvedValueOnce(null);
+      queryRunnerMockRef.manager.count.mockResolvedValueOnce(0);
+      vi.spyOn(service, 'getDraftRmByPo').mockResolvedValue({ poNumber: 'PO-NEW' } as any);
+
+      await service.updateDraftRm(
+        'po-1',
+        { poNumber: 'PO-NEW', scs: [] } as any,
+        { userId: 'des-1', role: UserRole.DESIGNER },
+      );
+
+      expect(po.poNumber).toBe('PO-NEW');
+      expect(queryRunnerMockRef.commitTransaction).toHaveBeenCalled();
+    });
+
+    it('throws ConflictException (409) when renaming to an existing poNumber', async () => {
+      const po = { id: 'po-1', poNumber: 'PO-OLD', customerId: null };
+      queryRunnerMockRef.manager.findOne
+        .mockResolvedValueOnce(po)
+        .mockResolvedValueOnce({ id: 'po-2', poNumber: 'PO-TAKEN' });
+
+      await expect(
+        service.updateDraftRm(
+          'po-1',
+          { poNumber: 'PO-TAKEN', scs: [] } as any,
+          { userId: 'admin-1', role: UserRole.ADMIN },
+        ),
+      ).rejects.toThrow(ConflictException);
+      expect(queryRunnerMockRef.rollbackTransaction).toHaveBeenCalled();
+    });
+
+    it('avoids cleanCode collision when creating a new customer during updateDraftRm', async () => {
+      const po = { id: 'po-1', poNumber: 'PO-1', customerId: null };
+      queryRunnerMockRef.manager.findOne
+        .mockResolvedValueOnce(po) // PO lookup
+        .mockResolvedValueOnce(null) // Customer by name/code
+        .mockResolvedValueOnce({ id: 'cust-existing', code: 'CUST-ACMECORP' }); // cleanCode collision
+      vi.spyOn(service, 'getDraftRmByPo').mockResolvedValue({} as any);
+
+      await service.updateDraftRm(
+        'po-1',
+        { poNumber: 'PO-1', customerName: 'Acme Corp.', scs: [] } as any,
+        { userId: 'admin-1', role: UserRole.ADMIN },
+      );
+
+      const createCalls = queryRunnerMockRef.manager.create.mock.calls;
+      const customerCreateCall = createCalls.find((c: any[]) => c[0] === Customer);
+      expect(customerCreateCall).toBeDefined();
+      expect(customerCreateCall[1].name).toBe('Acme Corp.');
+      expect(customerCreateCall[1].code).toMatch(/^CUST-ACMECORP-\d{6}$/);
+    });
   });
 });

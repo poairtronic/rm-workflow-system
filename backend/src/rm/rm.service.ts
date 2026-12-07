@@ -3,10 +3,11 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource, In, ILike } from 'typeorm';
+import { Repository, DataSource, EntityManager, In, ILike, Not } from 'typeorm';
 import {
   RmRequest,
   RmRequestStatus,
@@ -422,6 +423,42 @@ export class RmService {
 
   // --- NEW DRAFT ENDPOINTS ---
 
+  private async resolveCustomerId(
+    manager: EntityManager,
+    customerId?: string | null,
+    customerName?: string,
+  ): Promise<string | null> {
+    let resolvedId = customerId || null;
+    if (!resolvedId && customerName?.trim()) {
+      const trimmedName = customerName.trim();
+      let cust = await manager.findOne(Customer, {
+        where: [{ name: ILike(trimmedName) }, { code: ILike(trimmedName) }],
+      });
+      if (!cust) {
+        const rawClean = trimmedName
+          .toUpperCase()
+          .replace(/[^A-Z0-9]/g, '')
+          .slice(0, 15);
+        const baseCode = rawClean
+          ? `CUST-${rawClean}`
+          : `CUST-${Date.now().toString().slice(-6)}`;
+        const existingCode = await manager.findOne(Customer, {
+          where: { code: baseCode },
+        });
+        const finalCode = existingCode
+          ? `${baseCode.slice(0, 40)}-${Date.now().toString().slice(-6)}`
+          : baseCode;
+        cust = manager.create(Customer, {
+          name: trimmedName,
+          code: finalCode,
+        });
+        cust = await manager.save(cust);
+      }
+      resolvedId = cust.id;
+    }
+    return resolvedId;
+  }
+
   async createDraftRm(dto: CreateDraftRmDto, user: any) {
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
@@ -433,22 +470,11 @@ export class RmService {
       });
 
       if (!po) {
-        let customerId = dto.customerId || null;
-        if (!customerId && dto.customerName?.trim()) {
-          const trimmedName = dto.customerName.trim();
-          let cust = await queryRunner.manager.findOne(Customer, {
-            where: [{ name: ILike(trimmedName) }, { code: ILike(trimmedName) }],
-          });
-          if (!cust) {
-            const cleanCode = 'CUST-' + trimmedName.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15);
-            cust = queryRunner.manager.create(Customer, {
-              name: trimmedName,
-              code: cleanCode || `CUST-${Date.now().toString().slice(-6)}`,
-            });
-            cust = await queryRunner.manager.save(cust);
-          }
-          customerId = cust.id;
-        }
+        const customerId = await this.resolveCustomerId(
+          queryRunner.manager,
+          dto.customerId,
+          dto.customerName,
+        );
 
         po = queryRunner.manager.create(PurchaseOrder, {
           poNumber: dto.poNumber.trim(),
@@ -651,30 +677,42 @@ export class RmService {
       const po = await queryRunner.manager.findOne(PurchaseOrder, { where: { id: poId } });
       if (!po) throw new NotFoundException('PO not found');
 
-      // Update customer on PO if specified
-      if (dto.customerId !== undefined || dto.customerName !== undefined) {
-        let customerId = dto.customerId || null;
-        if (!customerId && dto.customerName?.trim()) {
-          const trimmedName = dto.customerName.trim();
-          let cust = await queryRunner.manager.findOne(Customer, {
-            where: [{ name: ILike(trimmedName) }, { code: ILike(trimmedName) }],
+      const isAdmin = user.role === UserRole.ADMIN;
+      const isDesigner = user.role === UserRole.DESIGNER;
+
+      const newPoNumber = dto.poNumber?.trim();
+      if (newPoNumber && newPoNumber !== po.poNumber) {
+        if (!isAdmin) {
+          const nonDraftScCount = await queryRunner.manager.count(SalesOrderComponent, {
+            where: { poId: po.id, status: Not(ScStatus.DRAFT) },
           });
-          if (!cust) {
-            const cleanCode = 'CUST-' + trimmedName.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15);
-            cust = queryRunner.manager.create(Customer, {
-              name: trimmedName,
-              code: cleanCode || `CUST-${Date.now().toString().slice(-6)}`,
-            });
-            cust = await queryRunner.manager.save(cust);
+          if (nonDraftScCount > 0) {
+            throw new ForbiddenException(
+              'Only an Admin can rename a PO number once requisitions are submitted.',
+            );
           }
-          customerId = cust.id;
         }
-        po.customerId = customerId;
+
+        const existingPo = await queryRunner.manager.findOne(PurchaseOrder, {
+          where: { poNumber: newPoNumber, id: Not(po.id) },
+        });
+        if (existingPo) {
+          throw new ConflictException(`PO number ${newPoNumber} already exists.`);
+        }
+
+        po.poNumber = newPoNumber;
         await queryRunner.manager.save(po);
       }
 
-      const isAdmin = user.role === UserRole.ADMIN;
-      const isDesigner = user.role === UserRole.DESIGNER;
+      // Update customer on PO if specified
+      if (dto.customerId !== undefined || dto.customerName !== undefined) {
+        po.customerId = await this.resolveCustomerId(
+          queryRunner.manager,
+          dto.customerId,
+          dto.customerName,
+        );
+        await queryRunner.manager.save(po);
+      }
 
       let existingDrafts: RmRequest[];
       if (isAdmin || isDesigner) {
