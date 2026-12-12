@@ -83,9 +83,9 @@ export function ConsumableRequestsWorkspace() {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'READY_FOR_RECEIPT' | 'OPEN' | 'PENDING_APPROVAL' | 'REJECTED' | 'CLOSED'>('ALL');
   const [viewingPrItems, setViewingPrItems] = useState<ConsumableLineItemRecord[] | null>(null);
 
-  // Initialize requester name from current user
+  // Initialize requester name from current user (non-editable)
   useEffect(() => {
-    if (currentUser?.name && !requestedBy) {
+    if (currentUser?.name) {
       setRequestedBy(currentUser.name);
     }
   }, [currentUser]);
@@ -400,7 +400,7 @@ export function ConsumableRequestsWorkspace() {
   const handleReRaise = (item: ConsumableLineItemRecord) => {
     setActiveTab('BUILDER');
     setEndUserInVelan(item.endUserInVelan || '');
-    setRequestedBy(item.requestedBy || currentUser?.name || '');
+    setRequestedBy(currentUser?.name || item.requestedBy || '');
     setRemarks(`Re-raised from ${item.requestCode || 'CR'}`);
     setDraftItems([
       {
@@ -719,10 +719,9 @@ export function ConsumableRequestsWorkspace() {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Rajesh Kumar (EMP-104)"
+                  readOnly
                   value={requestedBy}
-                  onChange={(e) => setRequestedBy(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 cursor-not-allowed focus:outline-hidden"
                 />
               </div>
             </div>
