@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { PackageSearch, PackagePlus, AlertCircle, CheckCircle2, Search, X } from 'lucide-react';
 import { PageHeader } from '../components/ui/PageHeader';
 import { workflowService } from '../services/workflowService';
@@ -6,52 +6,46 @@ import { extractErrorMessage } from '../utils/extractErrorMessage';
 import { IssueMaterialModal } from '../components/modals/IssueMaterialModal';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { getCanonicalStage } from '../utils/canonicalStages';
+import { ExportDropdown } from '../components/common/ExportDropdown';
+import {
+  type DraftItem,
+  type RmIssueStatusFilter,
+  PO_STATUS_LABELS,
+  checkIsScFullyIssued,
+  checkIsScPartiallyIssued,
+  getPoIssueStatus,
+  poMatchesSearchQuery,
+  getMatchingScsForPo,
+  buildRmIssueExportRows,
+  RM_ISSUE_EXPORT_COLUMNS,
+} from '../utils/rmIssueUtils';
 
-interface DraftItem {
-  poId: string;
-  poNumber: string;
-  scs: {
-    rmId?: string;
-    scId: string;
-    scNumber: string;
-    productName: string;
-    status: string; // RmRequestStatus
-    scStatus: string; // ScStatus
-    itemCount: number;
-    totalRequired?: number;
-    totalIssued?: number;
-    remainingQuantity?: number;
-    isFullyIssued?: boolean;
-    isPartiallyIssued?: boolean;
-    items?: {
-      id: string;
-      material: string;
-      grade?: string;
-      size?: string;
-      quantity: number;
-      partNumber?: string;
-      partName?: string;
-      description?: string;
-      originalMaterial?: string;
-      originalGrade?: string;
-      originalQuantity?: number;
-      mappedProductId?: string;
-    }[];
-    issuedItems?: {
-      rmItemId: string;
-      issuedProductId?: string;
-      issuedProductName: string;
-      requestedMaterial?: string;
-      originalMaterial?: string;
-      originalGrade?: string;
-      originalQuantity?: number;
-      quantityIssued: number;
-      issueNumber?: string;
-      issuedAt?: string;
-    }[];
-  }[];
-  updatedAt: string;
-}
+const STATUS_FILTER_PILLS: {
+  key: RmIssueStatusFilter;
+  label: string;
+  activeClass: string;
+}[] = [
+  {
+    key: 'ALL',
+    label: 'All',
+    activeClass: 'bg-indigo-600 text-white border-indigo-600 shadow-2xs',
+  },
+  {
+    key: 'PENDING',
+    label: 'Pending',
+    activeClass: 'bg-amber-100 text-amber-900 border-amber-300 font-bold shadow-2xs',
+  },
+  {
+    key: 'PARTIAL',
+    label: 'Partial',
+    activeClass: 'bg-purple-100 text-purple-900 border-purple-300 font-bold shadow-2xs',
+  },
+  {
+    key: 'ISSUED',
+    label: 'Issued',
+    activeClass: 'bg-blue-100 text-blue-900 border-blue-300 font-bold shadow-2xs',
+  },
+];
 
 export function StoresRmIssueWorkspace() {
   const [queues, setQueues] = useState<DraftItem[]>([]);
@@ -60,6 +54,7 @@ export function StoresRmIssueWorkspace() {
   
   const [selectedPoId, setSelectedPoId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<RmIssueStatusFilter>('ALL');
 
   // Active issue selection
   const [selectedScForIssue, setSelectedScForIssue] = useState<{ id: string; num: string } | null>(null);
@@ -118,41 +113,38 @@ export function StoresRmIssueWorkspace() {
     setSelectedScForIssue({ id: scId, num: scNumber });
   };
 
-  const checkIsScFullyIssued = (sc: DraftItem['scs'][0]) => {
-    if (sc.isFullyIssued !== undefined) return sc.isFullyIssued;
-    if (sc.totalRequired !== undefined && sc.totalIssued !== undefined) {
-      return sc.totalRequired > 0 && sc.totalIssued >= sc.totalRequired;
-    }
-    return sc.scStatus === 'ISSUED' || sc.scStatus === 'COMPLETED';
-  };
-
-  const checkIsScPartiallyIssued = (sc: DraftItem['scs'][0]) => {
-    if (sc.isPartiallyIssued !== undefined) return sc.isPartiallyIssued;
-    if (sc.totalRequired !== undefined && sc.totalIssued !== undefined) {
-      return sc.totalIssued > 0 && sc.totalIssued < sc.totalRequired;
-    }
-    return sc.scStatus === 'PARTIALLY_ISSUED';
-  };
-
   const queryLower = searchQuery.trim().toLowerCase();
 
-  const filteredQueues = queues.filter((po) => {
-    if (!queryLower) return true;
-    const poMatches = po.poNumber.toLowerCase().includes(queryLower);
-    const scMatches = po.scs.some(
-      (sc) =>
-        sc.scNumber.toLowerCase().includes(queryLower) ||
-        (sc.productName && sc.productName.toLowerCase().includes(queryLower)) ||
-        (sc.items && sc.items.some(
-          (it) =>
-            (it.material && it.material.toLowerCase().includes(queryLower)) ||
-            (it.originalMaterial && it.originalMaterial.toLowerCase().includes(queryLower)) ||
-            (it.partNumber && it.partNumber.toLowerCase().includes(queryLower)) ||
-            (it.description && it.description.toLowerCase().includes(queryLower))
-        ))
-    );
-    return poMatches || scMatches;
-  });
+  const searchFilteredQueues = useMemo(
+    () => queues.filter((po) => poMatchesSearchQuery(po, queryLower)),
+    [queues, queryLower]
+  );
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<RmIssueStatusFilter, number> = {
+      ALL: searchFilteredQueues.length,
+      PENDING: 0,
+      PARTIAL: 0,
+      ISSUED: 0,
+    };
+    for (const po of searchFilteredQueues) {
+      counts[getPoIssueStatus(po)] += 1;
+    }
+    return counts;
+  }, [searchFilteredQueues]);
+
+  const filteredQueues = useMemo(
+    () =>
+      statusFilter === 'ALL'
+        ? searchFilteredQueues
+        : searchFilteredQueues.filter((po) => getPoIssueStatus(po) === statusFilter),
+    [searchFilteredQueues, statusFilter]
+  );
+
+  const exportRows = useMemo(
+    () => buildRmIssueExportRows(filteredQueues, queryLower),
+    [filteredQueues, queryLower]
+  );
 
   useEffect(() => {
     if (filteredQueues.length > 0) {
@@ -163,42 +155,21 @@ export function StoresRmIssueWorkspace() {
     } else {
       setSelectedPoId(null);
     }
-  }, [searchQuery, queues]);
+  }, [filteredQueues, selectedPoId]);
 
   const selectedPo = queues.find((q) => q.poId === selectedPoId);
 
-  const displayedScs = selectedPo
-    ? selectedPo.scs.filter((sc) => {
-        if (!queryLower) return true;
-        const scMatches =
-          sc.scNumber.toLowerCase().includes(queryLower) ||
-          (sc.productName && sc.productName.toLowerCase().includes(queryLower)) ||
-          (sc.items && sc.items.some(
-            (it) =>
-              (it.material && it.material.toLowerCase().includes(queryLower)) ||
-              (it.originalMaterial && it.originalMaterial.toLowerCase().includes(queryLower)) ||
-              (it.partNumber && it.partNumber.toLowerCase().includes(queryLower)) ||
-              (it.description && it.description.toLowerCase().includes(queryLower))
-          ));
-        const anyScMatchesInPo = selectedPo.scs.some(
-          (s) =>
-            s.scNumber.toLowerCase().includes(queryLower) ||
-            (s.productName && s.productName.toLowerCase().includes(queryLower))
-        );
-        if (anyScMatchesInPo) return scMatches;
-        return selectedPo.poNumber.toLowerCase().includes(queryLower);
-      })
-    : [];
+  const displayedScs = useMemo(
+    () => (selectedPo ? getMatchingScsForPo(selectedPo, queryLower) : []),
+    [selectedPo, queryLower]
+  );
 
   const poCompletedCount = selectedPo
     ? selectedPo.scs.filter((s) => checkIsScFullyIssued(s)).length
     : 0;
-  const isSelectedPoCompleted = selectedPo
-    ? selectedPo.scs.length > 0 && poCompletedCount === selectedPo.scs.length
-    : false;
-  const isSelectedPoPartial = selectedPo
-    ? !isSelectedPoCompleted && selectedPo.scs.some((s) => checkIsScPartiallyIssued(s) || ((s.totalIssued || 0) > 0))
-    : false;
+  const selectedPoStatus = selectedPo ? getPoIssueStatus(selectedPo) : 'PENDING';
+  const isSelectedPoCompleted = selectedPoStatus === 'ISSUED';
+  const isSelectedPoPartial = selectedPoStatus === 'PARTIAL';
 
   if (selectedScForIssue) {
     return (
@@ -222,6 +193,26 @@ export function StoresRmIssueWorkspace() {
       <PageHeader
         title="RM Issue Queue"
         subtitle="Review requested materials, substitute items if needed, and issue directly to production."
+        actionSlot={
+          <ExportDropdown
+            data={exportRows}
+            columns={RM_ISSUE_EXPORT_COLUMNS}
+            fileName={`rm_issue_${statusFilter.toLowerCase()}_report`}
+            reportTitle={`RM Issue Queue Report (${PO_STATUS_LABELS[statusFilter]})`}
+            reportSubtitle={`Status Filter: ${PO_STATUS_LABELS[statusFilter]}${
+              searchQuery.trim() ? ` | Search: "${searchQuery.trim()}"` : ''
+            } | ${filteredQueues.length} PO(s) | ${exportRows.length} Line Item(s)`}
+            metadata={{
+              'Status Filter': PO_STATUS_LABELS[statusFilter],
+              ...(searchQuery.trim() ? { 'Search Query': searchQuery.trim() } : {}),
+              'Purchase Orders': filteredQueues.length,
+              'Line Items': exportRows.length,
+            }}
+            buttonLabel="Export Report"
+            variant="button"
+            disabled={loading || exportRows.length === 0}
+          />
+        }
       />
 
       {error && (
@@ -274,26 +265,57 @@ export function StoresRmIssueWorkspace() {
                   </button>
                 )}
               </div>
+              <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter Purchase Orders by issue status">
+                {STATUS_FILTER_PILLS.map((pill) => {
+                  const isActive = statusFilter === pill.key;
+                  return (
+                    <button
+                      key={pill.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setStatusFilter(pill.key)}
+                      title={`${PO_STATUS_LABELS[pill.key]} (${statusCounts[pill.key]})`}
+                      className={`px-2 py-1 rounded-md border text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        isActive
+                          ? pill.activeClass
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      {pill.label} ({statusCounts[pill.key]})
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto p-2 space-y-1">
               {filteredQueues.length === 0 ? (
                 <div className="p-6 text-center text-slate-500 text-xs">
                   <Search className="w-6 h-6 mx-auto mb-2 text-slate-300" />
                   <p className="font-semibold text-slate-700">No matching purchase orders</p>
-                  <p className="text-slate-400 mt-0.5 text-[11px]">No PO or SC matched "{searchQuery}"</p>
+                  <p className="text-slate-400 mt-0.5 text-[11px]">
+                    {statusFilter !== 'ALL' && searchQuery
+                      ? `No "${PO_STATUS_LABELS[statusFilter]}" PO matched "${searchQuery}"`
+                      : statusFilter !== 'ALL'
+                      ? `No purchase orders with status "${PO_STATUS_LABELS[statusFilter]}"`
+                      : `No PO or SC matched "${searchQuery}"`}
+                  </p>
                   <button
                     type="button"
-                    onClick={() => setSearchQuery('')}
+                    onClick={() => {
+                      setSearchQuery('');
+                      setStatusFilter('ALL');
+                    }}
                     className="mt-3 px-3 py-1 text-xs text-indigo-600 hover:text-indigo-700 font-medium bg-indigo-50 hover:bg-indigo-100 rounded-md transition-colors cursor-pointer"
                   >
-                    Clear Search
+                    Reset Filters
                   </button>
                 </div>
               ) : (
                 filteredQueues.map((po) => {
-                  const isPoCompleted = po.scs.length > 0 && po.scs.every((s) => checkIsScFullyIssued(s));
-                  const isPoPartial =
-                    !isPoCompleted && po.scs.some((s) => checkIsScPartiallyIssued(s) || (s.totalIssued || 0) > 0);
+                  const poStatus = getPoIssueStatus(po);
+                  const isPoCompleted = poStatus === 'ISSUED';
+                  const isPoPartial = poStatus === 'PARTIAL';
 
                   const matchingScs = queryLower
                     ? po.scs.filter(
