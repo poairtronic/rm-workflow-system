@@ -839,6 +839,8 @@ export class MasterDataService implements OnModuleInit {
 
     if (dto.familyId !== undefined || dto.familyName !== undefined) {
       product.familyId = await this.resolveOrCreateFamily(dto);
+      // Clear loaded relation so TypeORM persists the updated familyId
+      delete (product as any).family;
     }
 
     if (dto.name !== undefined) {
@@ -874,7 +876,8 @@ export class MasterDataService implements OnModuleInit {
       product.maximumInventory = dto.maximumInventory;
     if (dto.isActive !== undefined) product.isActive = dto.isActive;
 
-    return this.productRepo.save(product);
+    await this.productRepo.save(product);
+    return this.findProductById(id);
   }
 
   async deleteProduct(id: string) {
