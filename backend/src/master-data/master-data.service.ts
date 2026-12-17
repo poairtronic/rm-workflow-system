@@ -795,6 +795,7 @@ export class MasterDataService implements OnModuleInit {
 
   async updateProduct(id: string, dto: UpdateProductDto) {
     const product = await this.findProductById(id);
+    const previousName = product.name;
 
     if (dto.code !== undefined) {
       const normalizedCode = dto.code.trim();
@@ -877,6 +878,18 @@ export class MasterDataService implements OnModuleInit {
     if (dto.isActive !== undefined) product.isActive = dto.isActive;
 
     await this.productRepo.save(product);
+
+    if (previousName && product.name && previousName !== product.name) {
+      await this.productRepo.manager.query(
+        `UPDATE rm_items SET material = $1 WHERE mapped_product_id = $2 AND material = $3`,
+        [product.name, id, previousName],
+      );
+      await this.productRepo.manager.query(
+        `UPDATE rm_items SET original_material = $1 WHERE mapped_product_id = $2 AND original_material = $3`,
+        [product.name, id, previousName],
+      );
+    }
+
     return this.findProductById(id);
   }
 

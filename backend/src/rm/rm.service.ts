@@ -844,7 +844,7 @@ export class RmService {
             matchedItem.partNumber = partNoVal;
             matchedItem.partName = partNameVal;
             matchedItem.remarks = remarksVal;
-            if (!matchedItem.originalMaterial) matchedItem.originalMaterial = product.name;
+            matchedItem.originalMaterial = product.name;
             if (!matchedItem.originalGrade) matchedItem.originalGrade = specVal;
             if (!matchedItem.originalQuantity) matchedItem.originalQuantity = qtyVal;
             await queryRunner.manager.save(RmItem, matchedItem);
