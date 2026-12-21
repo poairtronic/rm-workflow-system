@@ -444,7 +444,7 @@ export function RmCreationWorkspace() {
       else if (!card.productName.trim()) cardError = 'Product Name being manufactured is required.';
       else if (card.items.length === 0) cardError = 'At least one RM item is required.';
       else {
-        const productIds = new Set();
+        const itemKeys = new Set<string>();
         for (const item of card.items) {
           if (!item.productId) {
             cardError = 'All items must have a selected RM product from master catalog.';
@@ -458,11 +458,13 @@ export function RmCreationWorkspace() {
             cardError = 'All items must have a Part Name specified.';
             break;
           }
-          if (productIds.has(item.productId)) {
-            cardError = 'Duplicate RM products are not allowed in the same SC.';
+          const normalizedPart = (item.partName || item.remarks || '').trim().toLowerCase();
+          const itemKey = `${item.productId}::${normalizedPart}`;
+          if (itemKeys.has(itemKey)) {
+            cardError = 'Duplicate RM product with the same Part Name is not allowed in the same SC.';
             break;
           }
-          productIds.add(item.productId);
+          itemKeys.add(itemKey);
         }
       }
 

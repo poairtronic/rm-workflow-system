@@ -162,7 +162,7 @@ export class PoService {
       if (rmIds.length > 0) {
         await queryRunner.query(`DELETE FROM rm_item_snapshots WHERE rm_form_id = ANY($1)`, [rmIds]);
         await queryRunner.query(
-          `DELETE FROM rm_form_sc WHERE rm_form_id = ANY($1) ${scIds.length > 0 ? 'OR sc_id = ANY($2)' : ''}`,
+          `DELETE FROM rm_form_scs WHERE rm_form_id = ANY($1) ${scIds.length > 0 ? 'OR sc_id = ANY($2)' : ''}`,
           scIds.length > 0 ? [rmIds, scIds] : [rmIds],
         );
         await queryRunner.query(
@@ -173,7 +173,7 @@ export class PoService {
       }
 
       if (scIds.length > 0) {
-        await queryRunner.query(`DELETE FROM rm_form_sc WHERE sc_id = ANY($1)`, [scIds]);
+        await queryRunner.query(`DELETE FROM rm_form_scs WHERE sc_id = ANY($1)`, [scIds]);
         await queryRunner.query(`DELETE FROM rm_items WHERE sc_id = ANY($1)`, [scIds]);
         await queryRunner.query(`DELETE FROM additional_material_requests WHERE sc_id = ANY($1)`, [scIds]);
         await queryRunner.query(

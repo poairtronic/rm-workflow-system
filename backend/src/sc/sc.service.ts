@@ -420,11 +420,11 @@ export class ScService {
     try {
       if (sc.rmRequest) {
         await queryRunner.query(`DELETE FROM rm_item_snapshots WHERE rm_form_id = $1`, [sc.rmRequest.id]);
-        await queryRunner.query(`DELETE FROM rm_form_sc WHERE rm_form_id = $1 OR sc_id = $2`, [sc.rmRequest.id, id]);
+        await queryRunner.query(`DELETE FROM rm_form_scs WHERE rm_form_id = $1 OR sc_id = $2`, [sc.rmRequest.id, id]);
         await queryRunner.query(`DELETE FROM rm_items WHERE rm_form_id = $1 OR sc_id = $2`, [sc.rmRequest.id, id]);
         await queryRunner.query(`DELETE FROM rm_requests WHERE id = $1`, [sc.rmRequest.id]);
       } else {
-        await queryRunner.query(`DELETE FROM rm_form_sc WHERE sc_id = $1`, [id]);
+        await queryRunner.query(`DELETE FROM rm_form_scs WHERE sc_id = $1`, [id]);
         await queryRunner.query(`DELETE FROM rm_items WHERE sc_id = $1`, [id]);
       }
 

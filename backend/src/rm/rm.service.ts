@@ -544,9 +544,14 @@ export class RmService {
             throw new BadRequestException(`Product ${itemDto.productId} not found or inactive`);
           }
 
-          const existingItem = await queryRunner.manager.findOne(RmItem, {
-            where: { rmFormId: rm.id, mappedProductId: product.id }
+          const partNameVal = itemDto.partName?.trim() || itemDto.remarks?.trim() || undefined;
+          const existingItemsForProduct = await queryRunner.manager.find(RmItem, {
+            where: { rmFormId: rm.id, mappedProductId: product.id },
           });
+          const normalizedPartName = (partNameVal || '').toLowerCase();
+          const existingItem = existingItemsForProduct.find(
+            (ei) => ((ei.partName || ei.remarks || '').trim().toLowerCase() === normalizedPartName),
+          );
           if (existingItem) {
             if (user.role === UserRole.ADMIN) {
               existingItem.grade = itemDto.spec ? itemDto.spec.trim() : '';
@@ -554,12 +559,14 @@ export class RmService {
               existingItem.description = itemDto.description ? itemDto.description.trim() : undefined;
               existingItem.quantity = QuantityCalculator.roundDecimal(itemDto.quantity);
               existingItem.partNumber = itemDto.partNumber?.trim() || existingItem.partNumber;
-              existingItem.partName = itemDto.partName?.trim() || itemDto.remarks?.trim() || existingItem.partName;
+              existingItem.partName = partNameVal || existingItem.partName;
               existingItem.remarks = itemDto.remarks?.trim() || itemDto.partName?.trim() || existingItem.remarks;
               await queryRunner.manager.save(RmItem, existingItem);
               continue;
             } else {
-              throw new BadRequestException(`Duplicate product ${product.id} in SC ${scNumber}`);
+              throw new BadRequestException(
+                `Duplicate product ${product.name} with the same part name "${partNameVal || ''}" in SC ${scNumber}`,
+              );
             }
           }
 
@@ -818,12 +825,21 @@ export class RmService {
             throw new BadRequestException(`Product ${itemDto.productId} not found or inactive`);
           }
 
+          const normalizedPartName = (itemDto.partName?.trim() || itemDto.remarks?.trim() || '').toLowerCase();
           let matchedItem = existingItems.find(
-            ei => !processedItemIds.has(ei.id) && ei.mappedProductId === product.id
+            ei =>
+              !processedItemIds.has(ei.id) &&
+              ei.mappedProductId === product.id &&
+              (ei.partName || ei.remarks || '').trim().toLowerCase() === normalizedPartName,
           );
           if (!matchedItem && itemDto.partNumber) {
             matchedItem = existingItems.find(
-              ei => !processedItemIds.has(ei.id) && ei.partNumber === itemDto.partNumber
+              ei => !processedItemIds.has(ei.id) && ei.partNumber === itemDto.partNumber,
+            );
+          }
+          if (!matchedItem) {
+            matchedItem = existingItems.find(
+              ei => !processedItemIds.has(ei.id) && ei.mappedProductId === product.id,
             );
           }
 
@@ -1245,7 +1261,7 @@ export class RmService {
 
     try {
       await queryRunner.query(`DELETE FROM rm_item_snapshots WHERE rm_form_id = $1`, [id]);
-      await queryRunner.query(`DELETE FROM rm_form_sc WHERE rm_form_id = $1 OR sc_id = $2`, [id, scId || '00000000-0000-0000-0000-000000000000']);
+      await queryRunner.query(`DELETE FROM rm_form_scs WHERE rm_form_id = $1 OR sc_id = $2`, [id, scId || '00000000-0000-0000-0000-000000000000']);
       await queryRunner.query(`DELETE FROM rm_items WHERE rm_form_id = $1`, [id]);
       await queryRunner.query(`DELETE FROM rm_requests WHERE id = $1`, [id]);
 
@@ -1302,7 +1318,7 @@ export class RmService {
 
     try {
       await queryRunner.query(`DELETE FROM rm_item_snapshots WHERE rm_form_id = ANY($1)`, [rmIds]);
-      await queryRunner.query(`DELETE FROM rm_form_sc WHERE rm_form_id = ANY($1) OR sc_id = ANY($2)`, [rmIds, scIds.length ? scIds : ['00000000-0000-0000-0000-000000000000']]);
+      await queryRunner.query(`DELETE FROM rm_form_scs WHERE rm_form_id = ANY($1) OR sc_id = ANY($2)`, [rmIds, scIds.length ? scIds : ['00000000-0000-0000-0000-000000000000']]);
       await queryRunner.query(`DELETE FROM rm_items WHERE rm_form_id = ANY($1)`, [rmIds]);
       await queryRunner.query(`DELETE FROM rm_requests WHERE id = ANY($1)`, [rmIds]);
 
