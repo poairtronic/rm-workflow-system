@@ -43,6 +43,7 @@ import { ReworkModule } from './rework/rework.module.js';
 import { EcrIssuesModule } from './ecr-issues/ecr-issues.module.js';
 import { MercIndentModule } from './merc-indent/merc-indent.module.js';
 import { AlertSweepModule } from './alert-sweeps/alert-sweeps.module.js';
+import { IntegrationModule } from './integration/integration.module.js';
 
 @Module({
   imports: [
@@ -140,6 +141,7 @@ import { AlertSweepModule } from './alert-sweeps/alert-sweeps.module.js';
     EcrIssuesModule,
     MercIndentModule,
     AlertSweepModule,
+    IntegrationModule,
   ],
 
   controllers: [AppController],
