@@ -5,7 +5,7 @@ import {
   type IntegrationScListResponse,
 } from '../services/integration-sc.service.js';
 
-@Controller('integration/sc')
+@Controller('api/integration/sc')
 @UseGuards(IntegrationApiKeyGuard)
 export class IntegrationScController {
   constructor(private readonly integrationScService: IntegrationScService) {}
