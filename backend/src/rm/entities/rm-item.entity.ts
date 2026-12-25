@@ -139,6 +139,9 @@ export class RmItem {
   @Column({ name: 'weight_unit', length: 20, default: 'NOS' })
   weightUnit!: string;
 
+  @Column({ name: 'is_set', type: 'boolean', default: false })
+  isSet!: boolean;
+
   @Column({ name: 'part_number', length: 100, nullable: true })
   partNumber?: string;
 

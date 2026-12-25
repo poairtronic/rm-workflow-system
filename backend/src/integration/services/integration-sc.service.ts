@@ -18,8 +18,8 @@ export interface IntegrationScRmItem {
   rmItemId: string;
   partName: string | null;
   quantity: number;
-  qtyPerUnit: null;
-  isSet: null;
+  qtyPerUnit: number | null;
+  isSet: boolean;
   weightUnit: string;
   materialIssued: IntegrationScMaterialIssued;
 }
@@ -139,6 +139,11 @@ export class IntegrationScService {
       }
     }
 
+    const targetQtyByScId = new Map<string, number>();
+    for (const sc of scs) {
+      targetQtyByScId.set(sc.id, Number(sc.targetQuantity));
+    }
+
     const rmItemsByScId = new Map<string, IntegrationScRmItem[]>();
     for (const item of rmItems) {
       if (!item.scId) continue;
@@ -146,13 +151,21 @@ export class IntegrationScService {
         totalIssuedQty: 0,
         lastIssuedAt: null,
       };
+      const isSet = Boolean(item.isSet);
+      const totalQuantity = Number(item.quantity);
+      const targetQty = targetQtyByScId.get(item.scId) ?? 0;
+      const divisor = targetQty * (isSet ? 2 : 1);
+      const qtyPerUnit =
+        divisor > 0
+          ? Math.round((totalQuantity / divisor) * 1000) / 1000
+          : null;
 
       const mappedItem: IntegrationScRmItem = {
         rmItemId: item.id,
         partName: item.partName ?? null,
-        quantity: Number(item.quantity),
-        qtyPerUnit: null,
-        isSet: null,
+        quantity: totalQuantity,
+        qtyPerUnit,
+        isSet,
         weightUnit: item.weightUnit,
         materialIssued: {
           issued: issued.totalIssuedQty > 0,

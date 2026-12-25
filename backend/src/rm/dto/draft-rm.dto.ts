@@ -9,6 +9,7 @@ import {
   IsArray,
   ArrayMinSize,
   MaxLength,
+  IsBoolean,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -44,6 +45,10 @@ export class DraftRmItemDto {
   @IsOptional()
   @MaxLength(255)
   remarks?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  isSet?: boolean;
 }
 
 export class DraftRmScDto {

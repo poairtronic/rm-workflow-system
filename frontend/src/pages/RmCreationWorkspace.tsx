@@ -216,8 +216,10 @@ export function RmCreationWorkspace() {
             productName: sc.productName || '',
             targetQuantity: targetQty,
             items: (sc.items || []).map((item: any, iIdx: number) => {
+              const isSet = Boolean(item.isSet);
               const totalQty = Number(item.quantity) || 1;
-              const perUnitQty = targetQty > 0 ? Number((totalQty / targetQty).toFixed(3)) : totalQty;
+              const divisor = targetQty * (isSet ? 2 : 1);
+              const perUnitQty = divisor > 0 ? Number((totalQty / divisor).toFixed(3)) : totalQty;
               return {
                 id: item.id || crypto.randomUUID(),
                 productId: item.productId || '',
@@ -227,6 +229,7 @@ export function RmCreationWorkspace() {
                 description: item.description || '',
                 quantity: perUnitQty,
                 remarks: item.remarks || item.partName || '',
+                isSet,
               };
             }),
           };
@@ -506,6 +509,7 @@ export function RmCreationWorkspace() {
                 description: item.description?.trim() || undefined,
                 quantity: totalQty,
                 remarks: item.remarks?.trim() || item.partName?.trim() || undefined,
+                isSet: Boolean(item.isSet),
               };
             }),
           };

@@ -6,6 +6,7 @@ import {
   IsNumber,
   Min,
   IsOptional,
+  IsBoolean,
 } from 'class-validator';
 
 export class CreateRmDto {
@@ -80,6 +81,10 @@ export class CreateRmItemDto {
   @IsOptional()
   @IsString()
   remarks?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isSet?: boolean;
 }
 
 export class SubmitRmDto {

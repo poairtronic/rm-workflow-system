@@ -101,6 +101,7 @@ export class RmService {
       diameter: dto.diameter,
       weight: dto.weight,
       weightUnit: dto.weightUnit || 'NOS',
+      isSet: Boolean(dto.isSet),
       remarks: dto.remarks?.trim(),
     });
 
@@ -561,6 +562,7 @@ export class RmService {
               existingItem.partNumber = itemDto.partNumber?.trim() || existingItem.partNumber;
               existingItem.partName = partNameVal || existingItem.partName;
               existingItem.remarks = itemDto.remarks?.trim() || itemDto.partName?.trim() || existingItem.remarks;
+              existingItem.isSet = Boolean(itemDto.isSet);
               await queryRunner.manager.save(RmItem, existingItem);
               continue;
             } else {
@@ -587,6 +589,7 @@ export class RmService {
             partNumber: itemDto.partNumber?.trim() || undefined,
             partName: itemDto.partName?.trim() || itemDto.remarks?.trim() || undefined,
             remarks: itemDto.remarks?.trim() || itemDto.partName?.trim() || undefined,
+            isSet: Boolean(itemDto.isSet),
           });
           await queryRunner.manager.save(item);
         }
@@ -669,7 +672,8 @@ export class RmService {
            description: i.description || '',
            originalMaterial: i.originalMaterial || i.material,
            originalGrade: i.originalGrade || i.grade || '',
-           originalQuantity: Number(i.originalQuantity || i.quantity) || 0
+           originalQuantity: Number(i.originalQuantity || i.quantity) || 0,
+           isSet: Boolean(i.isSet)
          }))
        }))
     };
@@ -860,6 +864,7 @@ export class RmService {
             matchedItem.partNumber = partNoVal;
             matchedItem.partName = partNameVal;
             matchedItem.remarks = remarksVal;
+            matchedItem.isSet = Boolean(itemDto.isSet);
             matchedItem.originalMaterial = product.name;
             if (!matchedItem.originalGrade) matchedItem.originalGrade = specVal;
             if (!matchedItem.originalQuantity) matchedItem.originalQuantity = qtyVal;
@@ -883,6 +888,7 @@ export class RmService {
               partNumber: partNoVal,
               partName: partNameVal,
               remarks: remarksVal,
+              isSet: Boolean(itemDto.isSet),
             });
             const saved = await queryRunner.manager.save(RmItem, newItem);
             processedItemIds.add(saved.id);
