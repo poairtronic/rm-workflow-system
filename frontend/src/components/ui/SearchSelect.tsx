@@ -174,16 +174,39 @@ export function SearchSelect({
 
   const selectedOption = options.find((opt) => opt.id === value) || (cachedOption?.id === value ? cachedOption : undefined);
 
-  // Filter options: instant for local options, debounced for async onSearch
+  // Filter and rank options: instant for local options, debounced for async onSearch
   const effectiveSearch = onSearch ? debouncedSearch : searchTerm;
-  const filteredOptions = onSearch
-    ? options
-    : options.filter((opt) => {
-        if (!effectiveSearch.trim()) return true;
-        const target = `${opt.primary || ''} ${opt.secondary || ''}`.toLowerCase();
-        const searchTerms = effectiveSearch.trim().toLowerCase().split(/\s+/);
-        return searchTerms.every((term) => target.includes(term));
-      });
+  const filteredOptions = React.useMemo(() => {
+    if (onSearch) return options;
+    const query = effectiveSearch.trim().toLowerCase();
+    if (!query) return options;
+    const searchTerms = query.split(/\s+/);
+
+    const getRank = (primary: string, secondary: string): number => {
+      if (primary === query) return 0;
+      if (primary.startsWith(query)) return 1;
+      if (primary.includes(query)) return 2;
+      if (searchTerms.every((term) => primary.includes(term))) return 3;
+      if (secondary === query) return 4;
+      if (secondary.startsWith(query)) return 5;
+      if (secondary.includes(query)) return 6;
+      return 7;
+    };
+
+    const matches: { opt: SearchSelectOption; rank: number; index: number }[] = [];
+    for (let i = 0; i < options.length; i++) {
+      const opt = options[i];
+      const primary = String(opt.primary ?? '').trim().toLowerCase();
+      const secondary = String(opt.secondary ?? '').trim().toLowerCase();
+      const target = `${primary} ${secondary}`;
+      if (searchTerms.every((term) => target.includes(term))) {
+        matches.push({ opt, rank: getRank(primary, secondary), index: i });
+      }
+    }
+
+    matches.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.index - b.index));
+    return matches.map((m) => m.opt);
+  }, [onSearch, options, effectiveSearch]);
 
   // Ensure currently selected option is in the options list if not searching and not already present
   const displayedOptions = React.useMemo(() => {
@@ -213,7 +236,7 @@ export function SearchSelect({
 
   const trimmedSearch = searchTerm.trim();
   const exactMatchExists = options.some(
-    (opt) => opt.primary.toLowerCase() === trimmedSearch.toLowerCase()
+    (opt) => String(opt.primary ?? '').trim().toLowerCase() === trimmedSearch.toLowerCase()
   );
   const showCreateOption = Boolean(onCreateOption && trimmedSearch && !exactMatchExists);
 
@@ -253,6 +276,13 @@ export function SearchSelect({
         break;
     }
   };
+
+  // Reset list scroll position when search query changes so top-ranked matches are visible
+  useEffect(() => {
+    if (isOpen && listboxRef.current) {
+      listboxRef.current.scrollTop = 0;
+    }
+  }, [effectiveSearch, isOpen]);
 
   // Scroll active item into view
   useEffect(() => {
