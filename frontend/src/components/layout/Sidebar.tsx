@@ -7,6 +7,7 @@ import type { EcrIssuePending } from '../../types/ecrIssues.types';
 import { mercIndentService } from '../../services/mercIndent.service';
 import type { MercIndentSummary } from '../../types/mercIndent.types';
 import { consumablesApi } from '../../services/consumables.service';
+import { api } from '../../services/api';
 import { LogOut, X } from 'lucide-react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
@@ -179,6 +180,29 @@ export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
     ? consumableApprovalCountData?.count || 0
     : 0;
 
+  // Check if Vendor DC Info feature flag is enabled on backend
+  const isVendorDcInfoRole = Boolean(
+    currentUser && (currentUser.role === 'STORES' || currentUser.role === 'ADMIN'),
+  );
+  const { data: vendorDcRequestStatus } = useQuery<{ enabled: boolean }>({
+    queryKey: ['vendor-dc-requests-status'],
+    queryFn: () => api.get<{ enabled: boolean }>('/api/vendor-dc-requests/status', 'json', true),
+    enabled: isVendorDcInfoRole,
+    staleTime: 60000,
+    retry: false,
+  });
+  const isVendorDcInfoEnabled = isVendorDcInfoRole && vendorDcRequestStatus?.enabled === true;
+
+  const { data: pendingVendorDcRequests = [] } = useQuery<Array<{ id: string }>>({
+    queryKey: ['vendor-dc-requests-pending-count'],
+    queryFn: () => api.get<Array<{ id: string }>>('/api/vendor-dc-requests?status=PENDING', 'json', true),
+    enabled: isVendorDcInfoEnabled,
+    refetchInterval: 60000,
+    staleTime: 30000,
+    retry: false,
+  });
+  const pendingVendorDcRequestCount = isVendorDcInfoEnabled ? pendingVendorDcRequests.length : 0;
+
   // Update badge when socket event arrives
   useEffect(() => {
     if (!currentUser) return;
@@ -226,6 +250,7 @@ export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
 
   const navItems = ROUTE_CONFIG.filter(item => {
     if (!item.isSidebar || !currentUser) return false;
+    if (item.path === '/dispatch/vendor-dc-info' && !isVendorDcInfoEnabled) return false;
     return isPathAllowedForUser(item.path, currentUser);
   });
 
@@ -314,6 +339,11 @@ export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
                       {item.path === '/consumables/approvals' && pendingConsumableApprovalCount > 0 && (
                         <span className="ml-auto px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30">
                           {pendingConsumableApprovalCount}
+                        </span>
+                      )}
+                      {item.path === '/dispatch/vendor-dc-info' && pendingVendorDcRequestCount > 0 && (
+                        <span className="ml-auto px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                          {pendingVendorDcRequestCount}
                         </span>
                       )}
                     </NavLink>

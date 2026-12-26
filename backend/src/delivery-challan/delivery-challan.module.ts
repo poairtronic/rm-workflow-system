@@ -5,7 +5,10 @@ import { DeliveryChallanItem } from './entities/delivery-challan-item.entity.js'
 import { DcMovement } from './entities/dc-movement.entity.js';
 import { DcQcInspection } from './entities/dc-qc-inspection.entity.js';
 import { DcReworkItem } from './entities/dc-rework-item.entity.js';
+import { VendorDcRequest } from './entities/vendor-dc-request.entity.js';
 import { DeliveryChallanController } from './delivery-challan.controller.js';
+import { VendorDcRequestUiController } from './vendor-dc-request-ui.controller.js';
+import { SalesOrderComponent } from '../sc/entities/sc.entity.js';
 import { DeliveryChallanService } from './delivery-challan.service.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
@@ -25,6 +28,8 @@ import { MercIndentLineItem } from '../merc-indent/entities/merc-indent-line-ite
       DcMovement,
       DcQcInspection,
       DcReworkItem,
+      VendorDcRequest,
+      SalesOrderComponent,
       UploadedFile,
       Attachment,
       MercIndentPending,
@@ -35,7 +40,7 @@ import { MercIndentLineItem } from '../merc-indent/entities/merc-indent-line-ite
     forwardRef(() => EmailModule),
     FilesModule,
   ],
-  controllers: [DeliveryChallanController],
+  controllers: [DeliveryChallanController, VendorDcRequestUiController],
   providers: [DeliveryChallanService, PdfGeneratorService],
   exports: [DeliveryChallanService],
 })

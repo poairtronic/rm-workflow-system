@@ -7,6 +7,7 @@ import { DeliveryChallanItem } from './entities/delivery-challan-item.entity.js'
 import { DcMovement, DcMovementStatus } from './entities/dc-movement.entity.js';
 import { DcQcInspection } from './entities/dc-qc-inspection.entity.js';
 import { DcReworkItem, ReworkItemStatus } from './entities/dc-rework-item.entity.js';
+import { VendorDcRequest, VendorDcRequestStatus } from './entities/vendor-dc-request.entity.js';
 import { CreateDeliveryChallanDto } from './dto/create-delivery-challan.dto.js';
 import { ReturnDeliveryChallanDto } from './dto/return-delivery-challan.dto.js';
 import { QcInspectDeliveryChallanDto } from './dto/qc-inspect-delivery-challan.dto.js';
@@ -164,6 +165,57 @@ export class DeliveryChallanService {
     await queryRunner.startTransaction();
 
     try {
+      const requestItems = dto.items.filter((item) => Boolean(item.requestId));
+      let linkedRequest: VendorDcRequest | null = null;
+      if (requestItems.length > 0) {
+        if (process.env.INTEGRATION_VENDOR_REQUEST_ENABLED !== 'true') {
+          throw new NotFoundException({
+            code: 'FEATURE_DISABLED',
+            message: 'Vendor DC request integration is disabled',
+          });
+        }
+        if (dto.items.length !== 1 || requestItems.length !== 1) {
+          throw new BadRequestException(
+            'A vendor DC request must be raised as a single DC line with full quantity',
+          );
+        }
+        const itemDto = requestItems[0];
+        linkedRequest = await queryRunner.manager
+          .getRepository(VendorDcRequest)
+          .createQueryBuilder('r')
+          .setLock('pessimistic_write')
+          .where('r.request_id = :requestId', { requestId: itemDto.requestId })
+          .getOne();
+        if (!linkedRequest) {
+          throw new NotFoundException({
+            code: 'REQUEST_NOT_FOUND',
+            message: `Vendor DC request ${itemDto.requestId} not found`,
+          });
+        }
+        if (linkedRequest.status !== VendorDcRequestStatus.PENDING) {
+          throw new ConflictException({
+            code: 'REQUEST_NOT_PENDING',
+            message: `Vendor DC request ${itemDto.requestId} is ${linkedRequest.status}, expected PENDING`,
+          });
+        }
+        if (dto.vendorId !== linkedRequest.vendorId) {
+          throw new BadRequestException('Vendor is locked to the vendor DC request');
+        }
+        if (!itemDto.scId) {
+          throw new BadRequestException('scId must be selected for this vendor DC request');
+        }
+        if (linkedRequest.rmScId && itemDto.scId !== linkedRequest.rmScId) {
+          throw new BadRequestException('SC is locked to the vendor DC request');
+        }
+        const reqQty = Number(linkedRequest.quantity);
+        const itemQty = Number(itemDto.quantityDispatched ?? 0);
+        if (Math.abs(itemQty - reqQty) > 0.0001) {
+          throw new BadRequestException(
+            `Quantity is locked to the full requested quantity (${reqQty})`,
+          );
+        }
+      }
+
       // Extract unique process IDs from items (optional)
       const uniqueProcessIds: string[] = Array.from(
         new Set(dto.items.map(item => item.processId).filter((pid): pid is string => Boolean(pid)))
@@ -277,6 +329,9 @@ export class DeliveryChallanService {
         if (!partName && sc) {
           partName = sc.productName;
         }
+        if (linkedRequest && itemDto.requestId) {
+          partName = linkedRequest.productName;
+        }
 
         lockItems.push({
           scId: targetScId,
@@ -364,6 +419,9 @@ export class DeliveryChallanService {
         if (!partName && sc) {
           partName = sc.productName;
         }
+        if (linkedRequest && itemDto.requestId) {
+          partName = linkedRequest.productName;
+        }
 
         // Create DC item
         const dcItem = queryRunner.manager.create(DeliveryChallanItem, {
@@ -381,8 +439,21 @@ export class DeliveryChallanService {
           initialExpectedQty: quantityToDispatch,
           expectedReturnQty: quantityToDispatch,
           quantityReturned: 0,
+          requestId: itemDto.requestId ?? null,
         } as any);
         const savedDcItem = await queryRunner.manager.save(dcItem);
+
+        if (linkedRequest && itemDto.requestId === linkedRequest.requestId) {
+          linkedRequest.status = VendorDcRequestStatus.DC_RAISED;
+          linkedRequest.dcId = savedChallan.id;
+          linkedRequest.dcItemId = savedDcItem.id;
+          linkedRequest.dcNumber = savedChallan.challanNumber;
+          linkedRequest.dcRaisedAt = new Date();
+          if (!linkedRequest.rmScId && targetScId) {
+            linkedRequest.rmScId = targetScId;
+          }
+          await queryRunner.manager.getRepository(VendorDcRequest).save(linkedRequest);
+        }
 
         // Resolve dispatched product ID for the running ledger
         let dispatchedProductId = itemDto.productId;
@@ -3970,7 +4041,35 @@ export class DeliveryChallanService {
         await stockTxRepo.remove(tx);
       }
 
-      // 2. Remove child records and challan
+      // 2. Revert any linked vendor DC requests back to PENDING
+      const linkedRequestIds = (dc.items ?? [])
+        .map((i) => i.requestId)
+        .filter((rid): rid is string => Boolean(rid));
+      const vdrRepo = queryRunner.manager.getRepository(VendorDcRequest);
+      if (linkedRequestIds.length > 0) {
+        await vdrRepo.update(
+          { requestId: In(linkedRequestIds) },
+          {
+            status: VendorDcRequestStatus.PENDING,
+            dcId: null,
+            dcItemId: null,
+            dcNumber: null,
+            dcRaisedAt: null,
+          },
+        );
+      }
+      await vdrRepo.update(
+        { dcId: id },
+        {
+          status: VendorDcRequestStatus.PENDING,
+          dcId: null,
+          dcItemId: null,
+          dcNumber: null,
+          dcRaisedAt: null,
+        },
+      );
+
+      // 3. Remove child records and challan
       await queryRunner.manager.delete(DcMovement, { challanId: id });
       await queryRunner.manager.delete(DcQcInspection, { challanId: id });
       await queryRunner.manager.delete(DcReworkItem, { sourceDcId: id });
@@ -4055,6 +4154,30 @@ export class DeliveryChallanService {
         if (relatedTx) {
           await stockTxRepo.remove(relatedTx);
         }
+      }
+
+      if (item.requestId) {
+        await queryRunner.manager.getRepository(VendorDcRequest).update(
+          { requestId: item.requestId },
+          {
+            status: VendorDcRequestStatus.PENDING,
+            dcId: null,
+            dcItemId: null,
+            dcNumber: null,
+            dcRaisedAt: null,
+          },
+        );
+      } else {
+        await queryRunner.manager.getRepository(VendorDcRequest).update(
+          { dcItemId: itemId },
+          {
+            status: VendorDcRequestStatus.PENDING,
+            dcId: null,
+            dcItemId: null,
+            dcNumber: null,
+            dcRaisedAt: null,
+          },
+        );
       }
 
       await queryRunner.manager.delete(DcMovement, { challanItemId: itemId });

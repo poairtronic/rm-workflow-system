@@ -52,6 +52,9 @@ export const VendorSlaWorkspace = lazy(() =>
 export const Type1DispatchWorkspace = lazy(() =>
   import('./pages/Type1DispatchWorkspace').then((m) => ({ default: m.Type1DispatchWorkspace })),
 );
+export const VendorDcInfoWorkspace = lazy(() =>
+  import('./pages/VendorDcInfoWorkspace').then((m) => ({ default: m.VendorDcInfoWorkspace })),
+);
 export const Type2DispatchWorkspace = lazy(() =>
   import('./pages/Type2DispatchWorkspace').then((m) => ({ default: m.Type2DispatchWorkspace })),
 );
@@ -195,6 +198,7 @@ export const ROUTE_CONFIG: RouteConfig[] = [
   { name: 'SM Approvals', path: '/consumables/approvals', icon: CheckSquare, roles: ['SENIOR_MANAGER', 'ADMIN'], component: ConsumableApprovalsWorkspace, isSidebar: true, group: 'CONSUMABLES', moduleKey: 'consumables_approval' },
 
   // DELIVERY CHALLAN
+  { name: 'Vendor DC Info', path: '/dispatch/vendor-dc-info', icon: ClipboardList, roles: ['STORES', 'ADMIN'], component: VendorDcInfoWorkspace, isSidebar: true, group: 'DELIVERY CHALLAN', moduleKey: 'vendor_dc_info' },
   { name: 'DC Type 1 (Process)', path: '/dispatch/delivery-challan/type-1', icon: Box, roles: ['STORES', 'ADMIN'], component: Type1DispatchWorkspace, isSidebar: true, group: 'DELIVERY CHALLAN', moduleKey: 'dc_type1' },
   { name: 'DC Type 2 (General)', path: '/dispatch/delivery-challan/type-2', icon: Box, roles: ['STORES', 'ADMIN'], component: Type2DispatchWorkspace, isSidebar: true, group: 'DELIVERY CHALLAN', moduleKey: 'dc_type2' },
   { name: 'DC Type 3 (SPL)', path: '/dispatch/delivery-challan/type-spl', icon: Box, roles: ['STORES', 'ADMIN'], component: DcTypeSpl, isSidebar: true, group: 'DELIVERY CHALLAN', moduleKey: 'dc_type1' },

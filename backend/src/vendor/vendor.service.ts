@@ -205,6 +205,18 @@ export class VendorService {
       );
     }
 
+    // Check if vendor is referenced by vendor DC requests
+    const reqResult = await this.vendorRepo.manager.query(
+      `SELECT COUNT(*)::int as count FROM vendor_dc_requests WHERE vendor_id = $1`,
+      [id],
+    );
+    const reqCount = Number(reqResult[0]?.count || 0);
+    if (reqCount > 0) {
+      throw new BadRequestException(
+        `Cannot delete vendor "${vendor.name}" (${vendor.code}) because ${reqCount} vendor DC request(s) reference this vendor. You can deactivate it instead.`,
+      );
+    }
+
     // Clean up child dependencies safely
     await this.vendorRepo.manager.query(
       `DELETE FROM vendor_sla_overrides WHERE sla_id IN (SELECT id FROM vendor_slas WHERE vendor_id = $1)`,

@@ -72,6 +72,7 @@ import { DeliveryChallanItem } from '../delivery-challan/entities/delivery-chall
 import { DcMovement } from '../delivery-challan/entities/dc-movement.entity.js';
 import { DcQcInspection } from '../delivery-challan/entities/dc-qc-inspection.entity.js';
 import { DcReworkItem } from '../delivery-challan/entities/dc-rework-item.entity.js';
+import { VendorDcRequest } from '../delivery-challan/entities/vendor-dc-request.entity.js';
 import { SystemModule } from '../permissions/entities/system-module.entity.js';
 import { RoleModulePermission } from '../permissions/entities/role-module-permission.entity.js';
 import { UserModulePermission } from '../permissions/entities/user-module-permission.entity.js';
@@ -146,6 +147,7 @@ export const ALL_ENTITIES = [
   DcMovement,
   DcQcInspection,
   DcReworkItem,
+  VendorDcRequest,
   ConsumableRequest,
   ConsumableRequestItem,
   ConsumableLineAttachment,

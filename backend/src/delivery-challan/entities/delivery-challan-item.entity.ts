@@ -25,6 +25,7 @@ import { DcQcInspection } from './dc-qc-inspection.entity.js';
 @Index('IDX_dci_sc_id', ['scId'])
 @Index('IDX_dci_process_id', ['processId'])
 @Index('IDX_dci_return_target_bin_id', ['returnTargetBinId'])
+@Index('IDX_dci_request_id', ['requestId'], { unique: true, where: '"request_id" IS NOT NULL' })
 export class DeliveryChallanItem {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -133,6 +134,9 @@ export class DeliveryChallanItem {
 
   @Column({ name: 'return_target_bin_id', type: 'uuid', nullable: true })
   returnTargetBinId?: string | null;
+
+  @Column({ name: 'request_id', type: 'uuid', nullable: true })
+  requestId?: string | null;
 
   @ManyToOne(() => Bin, { nullable: true })
   @JoinColumn({ name: 'return_target_bin_id' })

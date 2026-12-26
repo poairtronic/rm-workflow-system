@@ -68,4 +68,8 @@ export class DeliveryChallanItemDto {
   @IsString()
   @MaxLength(100)
   batchNumber?: string;
+
+  @IsOptional()
+  @IsUUID()
+  requestId?: string;
 }
