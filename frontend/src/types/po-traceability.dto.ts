@@ -41,6 +41,7 @@ export interface PoDcLog {
 export interface PoConsolidatedTraceabilityDto {
   poNumber: string;
   poDate: string;
+  poReceivedDate?: string | null;
   customerName: string;
   targetDeliveryDate: string;
   kpis: PoKpiData;

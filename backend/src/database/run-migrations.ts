@@ -15,6 +15,7 @@ import { ResetPr1ToPurchaseRequested1794800000000 } from './migrations/179480000
 import { AddMissingPr2Items1And3179490000000 } from './migrations/1794900000000-AddMissingPr2Items1And3.js';
 import { CreateConsumableLineAttachments1795000000000 } from './migrations/1795000000000-CreateConsumableLineAttachments.js';
 import { AddIsSetToRmItems1795100000000 } from './migrations/1795100000000-AddIsSetToRmItems.js';
+import { AddPoReceivedDateToPurchaseOrders1795200000000 } from './migrations/1795200000000-AddPoReceivedDateToPurchaseOrders.js';
 
 try {
   dns.setServers(['8.8.8.8', '1.1.1.1']);
@@ -92,6 +93,11 @@ export const CRITICAL_MIGRATIONS = [
     name: 'AddIsSetToRmItems1795100000000',
     timestamp: 1795100000000,
     MigrationClass: AddIsSetToRmItems1795100000000,
+  },
+  {
+    name: 'AddPoReceivedDateToPurchaseOrders1795200000000',
+    timestamp: 1795200000000,
+    MigrationClass: AddPoReceivedDateToPurchaseOrders1795200000000,
   },
 ];
 

@@ -37,6 +37,9 @@ export class PurchaseOrder {
   @Column({ name: 'reference_date', type: 'date', nullable: true })
   referenceDate?: Date;
 
+  @Column({ name: 'po_received_date', type: 'date', nullable: true })
+  poReceivedDate?: string | null;
+
   @Column({ nullable: true, length: 255 })
   remarks?: string;
 

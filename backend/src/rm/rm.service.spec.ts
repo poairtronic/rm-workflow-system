@@ -194,5 +194,88 @@ describe('RmService', () => {
       expect(customerCreateCall[1].name).toBe('Acme Corp.');
       expect(customerCreateCall[1].code).toMatch(/^CUST-ACMECORP-\d{6}$/);
     });
+
+    it('persists poReceivedDate as YYYY-MM-DD when creating a new PO in createDraftRm', async () => {
+      queryRunnerMockRef.manager.findOne
+        .mockResolvedValueOnce(null) // PO does not exist
+        .mockResolvedValueOnce(null) // SC does not exist
+        .mockResolvedValueOnce(null) // RM does not exist
+        .mockResolvedValueOnce({ id: 'prod-1', name: 'EN8 Bar', isActive: true }); // Product lookup
+      vi.spyOn(service, 'getDraftRmByPo').mockResolvedValue({
+        poId: 'created-1',
+        poNumber: 'PO-NEW-DATE',
+        poReceivedDate: '2026-12-20',
+      } as any);
+
+      await service.createDraftRm(
+        {
+          poNumber: 'PO-NEW-DATE',
+          poReceivedDate: '2026-12-20T00:00:00.000Z',
+          scs: [
+            {
+              scNumber: 'SC-100',
+              productName: 'Shaft',
+              targetQuantity: 2,
+              items: [{ productId: 'prod-1', quantity: 2 }],
+            },
+          ],
+        } as any,
+        { userId: 'des-1', role: UserRole.DESIGNER },
+      );
+
+      const poCreateCall = queryRunnerMockRef.manager.create.mock.calls.find(
+        (c: any[]) => c[0] === PurchaseOrder,
+      );
+      expect(poCreateCall).toBeDefined();
+      expect(poCreateCall[1].poReceivedDate).toBe('2026-12-20');
+      expect(queryRunnerMockRef.commitTransaction).toHaveBeenCalled();
+    });
+
+    it('updates and clears poReceivedDate in updateDraftRm', async () => {
+      const po = { id: 'po-1', poNumber: 'PO-1', customerId: null, poReceivedDate: '2026-12-10' };
+      queryRunnerMockRef.manager.findOne.mockResolvedValueOnce(po);
+      vi.spyOn(service, 'getDraftRmByPo').mockResolvedValue({} as any);
+
+      await service.updateDraftRm(
+        'po-1',
+        { poNumber: 'PO-1', poReceivedDate: '2026-12-22', scs: [] } as any,
+        { userId: 'des-1', role: UserRole.DESIGNER },
+      );
+      expect(po.poReceivedDate).toBe('2026-12-22');
+
+      queryRunnerMockRef.manager.findOne.mockResolvedValueOnce(po);
+      await service.updateDraftRm(
+        'po-1',
+        { poNumber: 'PO-1', poReceivedDate: null, scs: [] } as any,
+        { userId: 'des-1', role: UserRole.DESIGNER },
+      );
+      expect(po.poReceivedDate).toBeNull();
+    });
+
+    it('returns poReceivedDate in getMine grouped PO summary', async () => {
+      rmRepo.find = vi.fn().mockResolvedValue([
+        {
+          id: 'rm-1',
+          status: RmRequestStatus.DRAFT,
+          updatedAt: new Date('2026-12-26T10:00:00Z'),
+          items: [],
+          salesOrderComponent: {
+            id: 'sc-1',
+            scNumber: 'SC-1',
+            productName: 'Valve',
+            purchaseOrder: {
+              id: 'po-1',
+              poNumber: 'PO-1',
+              poReceivedDate: '2026-12-18',
+              updatedAt: new Date('2026-12-26T09:00:00Z'),
+            },
+          },
+        },
+      ]);
+
+      const result = await service.getMine({ userId: 'des-1', role: UserRole.DESIGNER });
+      expect(result).toHaveLength(1);
+      expect(result[0].poReceivedDate).toBe('2026-12-18');
+    });
   });
 });

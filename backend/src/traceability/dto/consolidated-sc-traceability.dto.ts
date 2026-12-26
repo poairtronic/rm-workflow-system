@@ -45,6 +45,7 @@ export class ConsolidatedPoDto {
   poNumber!: string;
   externalReference?: string;
   referenceDate?: string;
+  poReceivedDate?: string;
   remarks?: string;
   customer?: ConsolidatedCustomerDto;
 }

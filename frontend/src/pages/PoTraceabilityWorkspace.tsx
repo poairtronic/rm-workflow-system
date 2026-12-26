@@ -10,6 +10,7 @@ import { PoMaterialCharts } from '../components/traceability/PoMaterialCharts';
 import { PoDeliveryChallanLog } from '../components/traceability/PoDeliveryChallanLog';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { getCanonicalStage, getGeneralizedPoStage, STAGE_CONFIG, type CanonicalStage } from '../utils/canonicalStages';
+import { formatDateOnly } from '../utils/formatDateOnly';
 
 export function PoTraceabilityWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -158,6 +159,7 @@ export function PoTraceabilityWorkspace() {
           {data && !isLoading && !isError && (() => {
             const safePoNumber = (data as any).poNumber || (data as any).po?.poNumber || 'PO';
             const safeCustomerName = (data as any).customerName || (data as any).po?.customer?.name || '';
+            const safePoReceivedDate = (data as any).poReceivedDate || (data as any).po?.poReceivedDate || '';
             const rawChildComponents: any[] = (data as any).childComponents || [];
             const safePoDate =
               (data as any).po?.createdAt ||
@@ -250,6 +252,12 @@ export function PoTraceabilityWorkspace() {
                     <div>
                       <p className="text-xs text-slate-400 uppercase tracking-wider mb-1 font-semibold">Customer</p>
                       <p className="text-sm font-bold text-slate-900">{safeCustomerName || '—'}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-400 uppercase tracking-wider mb-1 font-semibold">PO Received Date</p>
+                      <p className="text-sm font-medium text-slate-800 tabular-nums">
+                        {formatDateOnly(safePoReceivedDate)}
+                      </p>
                     </div>
                     <div>
                       <p className="text-xs text-slate-400 uppercase tracking-wider mb-1 font-semibold">PO Date</p>

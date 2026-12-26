@@ -39,6 +39,7 @@ export class RmLifecycleItemDto {
   poId!: string;
   poNumber?: string;
   customerName?: string;
+  poReceivedDate?: string;
   productName!: string;
   drawingNumber?: string;
   targetQuantity!: number;
@@ -110,6 +111,7 @@ export class RmReconciliationQueueItemDto {
   poId!: string;
   poNumber?: string;
   customerName?: string;
+  poReceivedDate?: string;
   productName!: string;
   scStatus!: ScStatus;
   lifecycleCategory!: RmLifecycleCategory;

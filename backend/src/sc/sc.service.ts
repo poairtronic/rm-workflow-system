@@ -14,6 +14,7 @@ import { AdditionalRequestService } from '../additional-request/additional-reque
 import { AdditionalRequestStatus } from '../additional-request/entities/additional-request.entity.js';
 import { ReturnStatus } from '../production/entities/material-return.entity.js';
 import { WorkflowNotificationService } from '../notifications/workflow-notification.service.js';
+import { formatDateOnly } from '../common/utils/date-only.js';
 
 @Injectable()
 export class ScService {
@@ -372,6 +373,7 @@ export class ScService {
           poId: sc.purchaseOrder.id,
           poNumber: sc.purchaseOrder.poNumber,
           customerName: sc.purchaseOrder.customer?.name,
+          poReceivedDate: formatDateOnly(sc.purchaseOrder.poReceivedDate) || null,
           scs: [],
         });
       }

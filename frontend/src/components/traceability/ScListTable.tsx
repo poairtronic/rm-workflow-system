@@ -6,6 +6,7 @@ import { StatusBadge } from '../ui/StatusBadge';
 import type { SC } from '../../services/workflowService';
 import { scApi } from '../../services/api';
 import { getCanonicalStage } from '../../utils/canonicalStages';
+import { formatDateOnly } from '../../utils/formatDateOnly';
 
 interface ScListTableProps {
   scs: SC[];
@@ -98,9 +99,13 @@ export function ScListTable({ scs, isLoading, onSelectSc, selectedScId }: ScList
       const matchPo = (sc.purchaseOrder as any)?.poNumber?.toLowerCase().includes(term);
       const matchCustomer = (sc.purchaseOrder as any)?.customer?.name?.toLowerCase().includes(term);
       const matchDrawing = sc.drawingNumber?.toLowerCase().includes(term);
+      const poReceivedRaw = (sc.purchaseOrder as any)?.poReceivedDate;
+      const matchPoReceivedDate = poReceivedRaw
+        ? String(poReceivedRaw).toLowerCase().includes(term) || formatDateOnly(poReceivedRaw).toLowerCase().includes(term)
+        : false;
       const matchStatus = sc.status?.toLowerCase().includes(term) || canonical.toLowerCase().includes(term);
 
-      return matchScNumber || matchProduct || matchPo || matchCustomer || matchDrawing || matchStatus;
+      return matchScNumber || matchProduct || matchPo || matchCustomer || matchDrawing || matchPoReceivedDate || matchStatus;
     });
   }, [scs, searchTerm, statusFilter]);
 
@@ -257,6 +262,7 @@ export function ScListTable({ scs, isLoading, onSelectSc, selectedScId }: ScList
                 <th className="py-3.5 px-4 font-bold text-right">Target Qty</th>
                 <th className="py-3.5 px-4 font-bold text-center">RM Specs</th>
                 <th className="py-3.5 px-4 font-bold">Status</th>
+                <th className="py-3.5 px-4 font-bold">PO Received Date</th>
                 <th className="py-3.5 px-4 font-bold">Created Date</th>
                 <th className="py-3.5 px-4 font-bold text-right">Traceability Action</th>
               </tr>
@@ -264,7 +270,7 @@ export function ScListTable({ scs, isLoading, onSelectSc, selectedScId }: ScList
             <tbody className="divide-y divide-slate-100">
               {isLoading ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
+                  <td colSpan={9} className="py-12 text-center text-slate-400">
                     <div className="flex items-center justify-center gap-2">
                       <span className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
                       <span>Loading SC registry records...</span>
@@ -273,7 +279,7 @@ export function ScListTable({ scs, isLoading, onSelectSc, selectedScId }: ScList
                 </tr>
               ) : filteredScs.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
+                  <td colSpan={9} className="py-12 text-center text-slate-400">
                     <p className="font-semibold text-slate-600 text-sm">No Sales Order Components found</p>
                     <p className="text-xs text-slate-400 mt-1">
                       {searchTerm ? `No records match "${searchTerm}".` : 'No Sales Components registered in the system.'}
@@ -289,6 +295,7 @@ export function ScListTable({ scs, isLoading, onSelectSc, selectedScId }: ScList
                   const rmItemsCount = rawItems.length;
                   const isExpanded = expandedScIds.has(sc.id);
                   const totalItemsQty = rawItems.reduce((s: number, it: any) => s + (Number(it.quantity) || 0), 0);
+                  const formattedPoReceivedDate = formatDateOnly((sc.purchaseOrder as any)?.poReceivedDate);
                   const formattedDate = sc.createdAt
                     ? new Date(sc.createdAt).toLocaleDateString([], {
                         year: 'numeric',
@@ -377,6 +384,11 @@ export function ScListTable({ scs, isLoading, onSelectSc, selectedScId }: ScList
                           <StatusBadge status={getCanonicalStage(sc)} />
                         </td>
 
+                        {/* PO Received Date */}
+                        <td className="py-3 px-4 text-slate-700 font-medium tabular-nums">
+                          {formattedPoReceivedDate}
+                        </td>
+
                         {/* Created Date */}
                         <td className="py-3 px-4 text-slate-500 tabular-nums">
                           {formattedDate}
@@ -419,7 +431,7 @@ export function ScListTable({ scs, isLoading, onSelectSc, selectedScId }: ScList
                       {/* Expanded Sub-Row: Child Item Matrix */}
                       {isExpanded && (
                         <tr className="bg-slate-50/70 border-b border-slate-200">
-                          <td colSpan={8} className="p-3 pl-8 pr-6">
+                          <td colSpan={9} className="p-3 pl-8 pr-6">
                             <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs space-y-3">
                               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
                                 <div className="flex items-center gap-2">

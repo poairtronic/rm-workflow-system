@@ -8,6 +8,7 @@ import { useAuth } from '../contexts/AuthContext';
 import type { SC } from '../services/workflowService';
 import { api, unwrapList } from '../services/api';
 import { extractErrorMessage } from '../utils/extractErrorMessage';
+import { toDateInputValue } from '../utils/formatDateOnly';
 
 type CreationMode = 'BY_PO' | 'BY_SC' | 'STANDALONE';
 
@@ -73,6 +74,7 @@ export function RmCreationWorkspace() {
   const [customers, setCustomers] = useState<Array<{ id: string; name: string; code?: string }>>([]);
   const [customerName, setCustomerName] = useState('');
   const [customerId, setCustomerId] = useState('');
+  const [poReceivedDate, setPoReceivedDate] = useState('');
   const [scCards, setScCards] = useState<SCCardForm[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [availableScs, setAvailableScs] = useState<SC[]>([]);
@@ -201,6 +203,11 @@ export function RmCreationWorkspace() {
         if (data.customerId) {
           setCustomerId(data.customerId);
         }
+        if (data.poReceivedDate) {
+          setPoReceivedDate(toDateInputValue(data.poReceivedDate));
+        } else {
+          setPoReceivedDate('');
+        }
         
         // Check for rejection notices
         const rejectedSc = data.scs?.find((s: any) => s.status === 'REJECTED' && s.remarks);
@@ -270,6 +277,7 @@ export function RmCreationWorkspace() {
     setSuccess(null);
     setCustomerName('');
     setCustomerId('');
+    setPoReceivedDate('');
 
     if (newMode === 'STANDALONE') {
       const timestamp = new Date().toISOString().slice(2, 10).replace(/-/g, '');
@@ -316,6 +324,7 @@ export function RmCreationWorkspace() {
       const cId = (foundSc.purchaseOrder as any)?.customer?.id || (foundSc.purchaseOrder as any)?.customerId || '';
       setCustomerName(cName);
       setCustomerId(cId);
+      setPoReceivedDate(toDateInputValue((foundSc.purchaseOrder as any)?.poReceivedDate));
       setScCards([
         {
           id: foundSc.id,
@@ -491,6 +500,9 @@ export function RmCreationWorkspace() {
         poNumber: poNumber.trim(),
         customerId: customerId || undefined,
         customerName: customerName.trim() || undefined,
+        poReceivedDate: existingPoId
+          ? (poReceivedDate.trim() || null)
+          : (poReceivedDate.trim() || undefined),
         scs: scCards.map((card) => {
           const targetQty = Number(card.targetQuantity) || 1;
           return {
@@ -752,7 +764,7 @@ export function RmCreationWorkspace() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 max-w-4xl">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 max-w-6xl">
           <div>
             <label className="block text-sm font-bold text-slate-700 mb-1">
               {mode === 'STANDALONE' ? 'Job / Standalone Reference *' : 'Purchase Order (PO) Number *'}
@@ -795,6 +807,19 @@ export function RmCreationWorkspace() {
                 </option>
               ))}
             </datalist>
+          </div>
+
+          <div>
+            <label className="block text-sm font-bold text-slate-700 mb-1 flex items-center justify-between">
+              <span>PO Received Date</span>
+              <span className="text-xs font-normal text-slate-400">Optional</span>
+            </label>
+            <input
+              type="date"
+              value={poReceivedDate}
+              onChange={(e) => setPoReceivedDate(e.target.value)}
+              className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white"
+            />
           </div>
 
           <div>

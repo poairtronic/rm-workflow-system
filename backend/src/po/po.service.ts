@@ -10,6 +10,7 @@ import { PurchaseOrder } from './entities/po.entity.js';
 import { CreatePoDto } from './dto/create-po.dto.js';
 import { UpdatePoDto } from './dto/update-po.dto.js';
 import { Customer } from '../customers/entities/customer.entity.js';
+import { normalizeDateOnly } from '../common/utils/date-only.js';
 
 @Injectable()
 export class PoService {
@@ -48,6 +49,7 @@ export class PoService {
     const po = this.poRepository.create({
       ...createDto,
       customerId: createDto.customerId || null,
+      poReceivedDate: normalizeDateOnly(createDto.poReceivedDate) ?? null,
     });
     return await this.poRepository.save(po);
   }
@@ -96,6 +98,9 @@ export class PoService {
     }
 
     Object.assign(po, updateDto);
+    if (updateDto.poReceivedDate !== undefined) {
+      po.poReceivedDate = normalizeDateOnly(updateDto.poReceivedDate) ?? null;
+    }
     return await this.poRepository.save(po);
   }
 

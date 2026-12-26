@@ -21,6 +21,7 @@ export interface ScMasterData {
   scCode: string;
   poNumber: string;
   customerName: string;
+  poReceivedDate?: string | null;
   nomenclature: string;
   drawingNumber: string;
   fulfillmentStatus: 'PENDING' | 'IN_PROGRESS' | 'PARTIAL' | 'COMPLETED' | 'CANCELLED';

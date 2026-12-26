@@ -1,4 +1,4 @@
-﻿import {
+import {
   IsString,
   IsNotEmpty,
   IsOptional,
@@ -25,6 +25,10 @@ export class CreatePoDto {
   @IsDateString()
   @IsOptional()
   referenceDate?: string;
+
+  @IsDateString()
+  @IsOptional()
+  poReceivedDate?: string | null;
 
   @IsString()
   @IsOptional()

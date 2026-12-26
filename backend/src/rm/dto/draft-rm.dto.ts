@@ -10,6 +10,7 @@ import {
   ArrayMinSize,
   MaxLength,
   IsBoolean,
+  IsDateString,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -88,6 +89,10 @@ export class CreateDraftRmDto {
   @IsString()
   @MaxLength(150)
   customerName?: string;
+
+  @IsOptional()
+  @IsDateString()
+  poReceivedDate?: string | null;
 
   @IsArray()
   @ValidateNested({ each: true })

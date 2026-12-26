@@ -1,13 +1,15 @@
 import { useState, useEffect } from 'react';
-import { FileText, Edit, Clock, Plus, AlertCircle, Search, X, CheckCircle2, RotateCcw, AlertTriangle, Lock, Trash2 } from 'lucide-react';
+import { FileText, Edit, Clock, Plus, AlertCircle, Search, X, CheckCircle2, RotateCcw, AlertTriangle, Lock, Trash2, Calendar } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { PageHeader } from '../components/ui/PageHeader';
 import { workflowService } from '../services/workflowService';
 import { useAuth } from '../contexts/AuthContext';
+import { formatDateOnly } from '../utils/formatDateOnly';
 
 interface DraftItem {
   poId: string;
   poNumber: string;
+  poReceivedDate?: string | null;
   draftCount: number;
   submittedCount: number;
   rejectedCount?: number;
@@ -291,10 +293,18 @@ export function RmRequisitionWorkspace() {
                       <span className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">PO / Reference:</span>
                       <h3 className="text-base font-bold text-slate-900 dark:text-white">{group.poNumber}</h3>
                     </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center">
-                      <Clock className="w-3.5 h-3.5 mr-1 text-slate-400 dark:text-slate-500" />
-                      Updated {new Date(group.updatedAt).toLocaleString()}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      <p className="flex items-center">
+                        <Clock className="w-3.5 h-3.5 mr-1 text-slate-400 dark:text-slate-500" />
+                        Updated {new Date(group.updatedAt).toLocaleString()}
+                      </p>
+                      {group.poReceivedDate && (
+                        <p className="flex items-center font-medium text-slate-700 dark:text-slate-300">
+                          <Calendar className="w-3.5 h-3.5 mr-1 text-indigo-500 dark:text-indigo-400" />
+                          PO Received: {formatDateOnly(group.poReceivedDate)}
+                        </p>
+                      )}
+                    </div>
                   </div>
                   
                   <div className="flex items-center space-x-3">

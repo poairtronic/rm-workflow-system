@@ -2,6 +2,7 @@ import { FileBadge } from 'lucide-react';
 import type { ScMasterData } from '../../types/traceability.dto';
 import { StatusBadge } from '../ui/StatusBadge';
 import { getCanonicalStage } from '../../utils/canonicalStages';
+import { formatDateOnly } from '../../utils/formatDateOnly';
 
 interface ScContextBannerProps {
   masterData: ScMasterData;
@@ -26,7 +27,7 @@ export function ScContextBanner({ masterData }: ScContextBannerProps) {
       </div>
       
       <div className="p-6">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-6">
           <div>
             <p className="text-xs text-slate-500 uppercase tracking-wider mb-1">Parent PO Number</p>
             <p className="text-sm font-medium text-slate-900">{masterData.poNumber}</p>
@@ -34,6 +35,10 @@ export function ScContextBanner({ masterData }: ScContextBannerProps) {
           <div>
             <p className="text-xs text-slate-500 uppercase tracking-wider mb-1">Customer</p>
             <p className="text-sm font-medium text-slate-900">{masterData.customerName || '—'}</p>
+          </div>
+          <div>
+            <p className="text-xs text-slate-500 uppercase tracking-wider mb-1">PO Received Date</p>
+            <p className="text-sm font-medium text-slate-900 tabular-nums">{formatDateOnly(masterData.poReceivedDate)}</p>
           </div>
           <div>
             <p className="text-xs text-slate-500 uppercase tracking-wider mb-1">Nomenclature</p>

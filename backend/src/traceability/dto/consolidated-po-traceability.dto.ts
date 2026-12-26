@@ -14,6 +14,7 @@ export class PoTraceabilityMetaDto {
   poNumber!: string;
   externalReference?: string;
   referenceDate?: string;
+  poReceivedDate?: string;
   remarks?: string;
   customer?: ConsolidatedCustomerDto;
   createdAt!: string;
@@ -102,6 +103,7 @@ export class ConsolidatedPoTraceabilityDto {
   };
   poNumber?: string;
   customerName?: string;
+  poReceivedDate?: string;
   poDate?: string;
   targetDeliveryDate?: string;
   scs?: any[];

@@ -20,6 +20,7 @@ import { Vendor } from '../vendor/entities/vendor.entity.js';
 import { VendorSla } from '../vendor/entities/vendor-sla.entity.js';
 import { GeneralIssue, GeneralIssueStatus } from '../general-issue/entities/general-issue.entity.js';
 import { QuantityCalculator } from '../common/utils/quantity-calculator.js';
+import { formatDateOnly } from '../common/utils/date-only.js';
 import {
   FinalRmUsageResponseDto,
   FinalRmUsageSummary,
@@ -526,6 +527,7 @@ export class TraceabilityService {
         poId: sc.poId,
         poNumber: sc.purchaseOrder?.poNumber,
         customerName: sc.purchaseOrder?.customer?.name,
+        poReceivedDate: formatDateOnly(sc.purchaseOrder?.poReceivedDate),
         productName: sc.productName,
         drawingNumber: sc.drawingNumber,
         targetQuantity: Number(sc.targetQuantity) || 1,
@@ -686,6 +688,7 @@ export class TraceabilityService {
         poId: sc.poId,
         poNumber: sc.purchaseOrder?.poNumber,
         customerName: sc.purchaseOrder?.customer?.name,
+        poReceivedDate: formatDateOnly(sc.purchaseOrder?.poReceivedDate),
         productName: sc.productName,
         scStatus: sc.status,
         lifecycleCategory: metrics.lifecycleCategory,
@@ -970,6 +973,7 @@ export class TraceabilityService {
       referenceDate: sc.purchaseOrder?.referenceDate
         ? new Date(sc.purchaseOrder.referenceDate).toISOString()
         : undefined,
+      poReceivedDate: formatDateOnly(sc.purchaseOrder?.poReceivedDate),
       remarks: sc.purchaseOrder?.remarks,
       customer: sc.purchaseOrder?.customer
         ? {
@@ -1341,6 +1345,7 @@ export class TraceabilityService {
         drawingNumber: scMeta.drawingNumber || 'N/A',
         parentPoNumber: poMeta.poNumber,
         customer: poMeta.customer?.name || '',
+        ...(poMeta.poReceivedDate ? { poReceivedDate: poMeta.poReceivedDate } : {}),
         targetBatchQuantity: `${scMeta.targetQuantity} NOS`,
       },
     });
@@ -1612,6 +1617,7 @@ export class TraceabilityService {
         scCode: scMeta.scNumber,
         poNumber: poMeta.poNumber,
         customerName: poMeta.customer?.name || '',
+        poReceivedDate: poMeta.poReceivedDate || null,
         nomenclature: scMeta.productName,
         drawingNumber: scMeta.drawingNumber || 'N/A',
         fulfillmentStatus: this.mapToCanonicalStage(scMeta.status),
@@ -1915,6 +1921,7 @@ export class TraceabilityService {
         poNumber: po.poNumber,
         externalReference: po.externalReference,
         referenceDate: po.referenceDate ? new Date(po.referenceDate).toISOString() : undefined,
+        poReceivedDate: formatDateOnly(po.poReceivedDate),
         remarks: po.remarks,
         customer: po.customer
           ? {
@@ -2019,6 +2026,7 @@ export class TraceabilityService {
       },
       poNumber: po.poNumber,
       customerName: po.customer?.name || '',
+      poReceivedDate: formatDateOnly(po.poReceivedDate),
       poDate: po.referenceDate ? new Date(po.referenceDate).toISOString() : (po.createdAt ? new Date(po.createdAt).toISOString() : ''),
       targetDeliveryDate: po.referenceDate ? new Date(po.referenceDate).toISOString() : '',
       scs: childComponents.map((c) => ({

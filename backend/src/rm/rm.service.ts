@@ -23,6 +23,7 @@ import { CreateRmDto, CreateRmItemDto, SubmitRmDto } from './dto/rm.dto.js';
 import { CreateDraftRmDto, UpdateDraftRmDto } from './dto/draft-rm.dto.js';
 import { StoresReviewRmDto } from './dto/stores-review.dto.js';
 import { QuantityCalculator } from '../common/utils/quantity-calculator.js';
+import { normalizeDateOnly, formatDateOnly } from '../common/utils/date-only.js';
 import { StateMachineValidator } from '../common/utils/state-machine-validator.js';
 import { WorkflowNotificationService } from '../notifications/workflow-notification.service.js';
 import { UserRole } from '../auth/enums/role.enum.js';
@@ -480,6 +481,7 @@ export class RmService {
         po = queryRunner.manager.create(PurchaseOrder, {
           poNumber: dto.poNumber.trim(),
           customerId,
+          poReceivedDate: normalizeDateOnly(dto.poReceivedDate) ?? null,
         });
         try {
           po = await queryRunner.manager.save(po);
@@ -493,6 +495,9 @@ export class RmService {
             throw e;
           }
         }
+      } else if (dto.poReceivedDate !== undefined && dto.poReceivedDate !== null && dto.poReceivedDate.trim() !== '') {
+        po.poReceivedDate = normalizeDateOnly(dto.poReceivedDate) ?? null;
+        po = await queryRunner.manager.save(po);
       }
 
       for (const scDto of dto.scs) {
@@ -653,6 +658,7 @@ export class RmService {
        poNumber: po ? po.poNumber : '',
        customerId: po?.customer?.id || null,
        customerName: po?.customer?.name || '',
+       poReceivedDate: formatDateOnly(po?.poReceivedDate) || null,
        scs: records.map(rm => ({
          scId: rm.scId,
          scNumber: rm.salesOrderComponent?.scNumber || '',
@@ -722,6 +728,12 @@ export class RmService {
           dto.customerId,
           dto.customerName,
         );
+        await queryRunner.manager.save(po);
+      }
+
+      // Update PO received date on PO if specified (null clears it, string updates it)
+      if (dto.poReceivedDate !== undefined) {
+        po.poReceivedDate = normalizeDateOnly(dto.poReceivedDate) ?? null;
         await queryRunner.manager.save(po);
       }
 
@@ -1075,6 +1087,7 @@ export class RmService {
         grouped.set(po.id, {
           poId: po.id,
           poNumber: po.poNumber,
+          poReceivedDate: formatDateOnly(po.poReceivedDate) || null,
           draftCount: 0,
           submittedCount: 0,
           rejectedCount: 0,
@@ -1190,6 +1203,7 @@ export class RmService {
         grouped.set(po.id, {
           poId: po.id,
           poNumber: po.poNumber,
+          poReceivedDate: formatDateOnly(po.poReceivedDate) || null,
           scs: [],
           updatedAt: po.updatedAt,
         });
