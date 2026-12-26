@@ -10,10 +10,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { IntegrationVendorRequestEnabledGuard } from '../guards/integration-vendor-request-enabled.guard.js';
+import { IntegrationQcVerdictEnabledGuard } from '../guards/integration-qc-verdict-enabled.guard.js';
 import { IntegrationApiKeyGuard } from '../guards/integration-api-key.guard.js';
 import {
   CreateVendorDcRequestDto,
   IntegrationVendorRequestService,
+  SubmitQcVerdictDto,
+  type QcVerdictResponse,
   type VendorDcRequestResponse,
 } from '../services/integration-vendor-request.service.js';
 
@@ -45,5 +48,15 @@ export class IntegrationVendorRequestController {
     @Param('requestId', ParseUUIDPipe) requestId: string,
   ): Promise<VendorDcRequestResponse> {
     return this.service.cancelByRequestId(requestId);
+  }
+
+  @Post(':requestId/qc-verdict')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(IntegrationQcVerdictEnabledGuard)
+  submitQcVerdict(
+    @Param('requestId', ParseUUIDPipe) requestId: string,
+    @Body() dto: SubmitQcVerdictDto,
+  ): Promise<QcVerdictResponse> {
+    return this.service.submitQcVerdict(requestId, dto);
   }
 }

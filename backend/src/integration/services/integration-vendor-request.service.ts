@@ -24,6 +24,9 @@ import {
 import { Vendor } from '../../vendor/entities/vendor.entity.js';
 import { SalesOrderComponent } from '../../sc/entities/sc.entity.js';
 import { DeliveryChallan } from '../../delivery-challan/entities/delivery-challan.entity.js';
+import { DeliveryChallanItem } from '../../delivery-challan/entities/delivery-challan-item.entity.js';
+import { VendorDcQcVerdict } from '../../delivery-challan/entities/vendor-dc-qc-verdict.entity.js';
+import { DeliveryChallanService } from '../../delivery-challan/delivery-challan.service.js';
 
 export class CreateVendorDcRequestDto {
   @IsUUID()
@@ -69,6 +72,33 @@ export class CreateVendorDcRequestDto {
   notes?: string | null;
 }
 
+export class SubmitQcVerdictDto {
+  @IsUUID()
+  verdictId: string;
+
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0)
+  passedQty: number;
+
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0)
+  rejectedQty: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  remarks?: string | null;
+}
+
+export interface QcVerdictResponse {
+  verdictId: string;
+  requestId: string;
+  qcPendingQty: number;
+  qcPassedQty: number;
+  qcRejectedQty: number;
+  dcStatus: string;
+}
+
 export interface VendorDcRequestResponse {
   requestId: string;
   status: VendorDcRequestStatus;
@@ -86,6 +116,11 @@ export interface VendorDcRequestResponse {
   dcNumber: string | null;
   dcItemId: string | null;
   dcStatus: string | null;
+  totalReturnedQty: number | null;
+  qcPendingQty: number | null;
+  qcPassedQty: number | null;
+  qcRejectedQty: number | null;
+  actualReceivedQty: number | null;
   createdAt: string;
   dcRaisedAt: string | null;
   cancelledAt: string | null;
@@ -102,6 +137,7 @@ export class IntegrationVendorRequestService {
     private readonly scRepo: Repository<SalesOrderComponent>,
     @InjectRepository(DeliveryChallan)
     private readonly dcRepo: Repository<DeliveryChallan>,
+    private readonly deliveryChallanService: DeliveryChallanService,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -262,6 +298,191 @@ export class IntegrationVendorRequestService {
     return this.toResponse(updated);
   }
 
+  async submitQcVerdict(
+    requestId: string,
+    dto: SubmitQcVerdictDto,
+  ): Promise<QcVerdictResponse> {
+    const passedQty = Number(dto.passedQty);
+    const rejectedQty = Number(dto.rejectedQty);
+    const normalizedRemarks = dto.remarks?.trim() || null;
+
+    if (passedQty < 0 || rejectedQty < 0) {
+      throw new BadRequestException('passedQty and rejectedQty cannot be negative');
+    }
+    if (passedQty + rejectedQty <= 0) {
+      throw new BadRequestException(
+        'Either passedQty or rejectedQty must be greater than zero',
+      );
+    }
+
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    let committedChallan: DeliveryChallan | null = null;
+    let notificationEvent: 'DC_CLOSED' | 'DC_PARTIALLY_RETURNED' | null = null;
+    let response: QcVerdictResponse | null = null;
+
+    try {
+      const request = await queryRunner.manager
+        .getRepository(VendorDcRequest)
+        .createQueryBuilder('r')
+        .setLock('pessimistic_write')
+        .where('r.request_id = :requestId', { requestId })
+        .getOne();
+
+      if (!request) {
+        throw new NotFoundException({
+          code: 'REQUEST_NOT_FOUND',
+          message: `Vendor DC request ${requestId} not found`,
+        });
+      }
+
+      const verdictRepo = queryRunner.manager.getRepository(VendorDcQcVerdict);
+      const existingVerdict = await verdictRepo.findOne({
+        where: { verdictId: dto.verdictId },
+      });
+      if (existingVerdict) {
+        this.assertVerdictPayloadMatches(existingVerdict, {
+          requestId,
+          passedQty,
+          rejectedQty,
+          remarks: normalizedRemarks,
+        });
+        response = this.toVerdictResponse(existingVerdict);
+        await queryRunner.commitTransaction();
+        return response;
+      }
+
+      if (request.verificationMode === VendorDcVerificationMode.DUAL) {
+        throw new ConflictException({
+          code: 'DUAL_MODE_REJECTS_VERDICT',
+          message: `Request ${requestId} is DUAL mode and rejects production QC verdicts`,
+        });
+      }
+
+      if (
+        request.status !== VendorDcRequestStatus.DC_RAISED ||
+        !request.dcId ||
+        !request.dcItemId
+      ) {
+        throw new ConflictException({
+          code: 'DC_NOT_RAISED',
+          message: `Request ${requestId} does not have a raised Delivery Challan item`,
+        });
+      }
+
+      const challan = await queryRunner.manager.findOne(DeliveryChallan, {
+        where: { id: request.dcId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!challan) {
+        throw new ConflictException({
+          code: 'DC_NOT_FOUND',
+          message: `Linked Delivery Challan ${request.dcId} not found`,
+        });
+      }
+
+      const dcItem = await queryRunner.manager.findOne(DeliveryChallanItem, {
+        where: { id: request.dcItemId, challanId: request.dcId },
+      });
+      if (!dcItem) {
+        throw new ConflictException({
+          code: 'DC_ITEM_NOT_FOUND',
+          message: `Linked Delivery Challan item ${request.dcItemId} not found`,
+        });
+      }
+
+      const pendingQc = Number(dcItem.qcPendingQty || 0);
+      if (passedQty + rejectedQty > pendingQc + 0.0001) {
+        throw new ConflictException({
+          code: 'INSUFFICIENT_QC_PENDING',
+          message: `Requested verdict qty (${passedQty + rejectedQty}) exceeds qcPendingQty (${pendingQc})`,
+        });
+      }
+
+      const inspectResult = await this.deliveryChallanService.qcInspectChallanInTransaction(
+        queryRunner.manager,
+        request.dcId,
+        {
+          remarks: normalizedRemarks ?? undefined,
+          items: [
+            {
+              itemId: request.dcItemId,
+              passedQty,
+              rejectedQty,
+              qcRemarks: normalizedRemarks ?? undefined,
+            },
+          ],
+        },
+        null,
+        { source: 'integration' },
+      );
+
+      const updatedItem = inspectResult.challan.items.find(
+        (i) => i.id === request.dcItemId,
+      );
+      if (!updatedItem) {
+        throw new Error(`Linked DC item ${request.dcItemId} missing after QC inspection`);
+      }
+
+      const snapshotPending = this.roundQty(Number(updatedItem.qcPendingQty || 0));
+      const snapshotPassed = this.roundQty(Number(updatedItem.qcPassedQty || 0));
+      const snapshotRejected = this.roundQty(Number(updatedItem.qcRejectedQty || 0));
+      const snapshotStatus = inspectResult.challan.status;
+
+      const verdictEntity = verdictRepo.create({
+        verdictId: dto.verdictId,
+        requestId,
+        challanId: request.dcId,
+        challanItemId: request.dcItemId,
+        passedQty,
+        rejectedQty,
+        remarks: normalizedRemarks,
+        resultQcPendingQty: snapshotPending,
+        resultQcPassedQty: snapshotPassed,
+        resultQcRejectedQty: snapshotRejected,
+        resultDcStatus: snapshotStatus,
+      });
+      await verdictRepo.save(verdictEntity);
+
+      committedChallan = inspectResult.challan;
+      notificationEvent = inspectResult.notificationEvent;
+      response = this.toVerdictResponse(verdictEntity);
+
+      await queryRunner.commitTransaction();
+    } catch (err: any) {
+      await queryRunner.rollbackTransaction();
+      if (err?.code === '23505') {
+        const raced = await this.dataSource
+          .getRepository(VendorDcQcVerdict)
+          .findOne({ where: { verdictId: dto.verdictId } });
+        if (raced) {
+          this.assertVerdictPayloadMatches(raced, {
+            requestId,
+            passedQty,
+            rejectedQty,
+            remarks: normalizedRemarks,
+          });
+          return this.toVerdictResponse(raced);
+        }
+      }
+      throw err;
+    } finally {
+      await queryRunner.release();
+    }
+
+    if (committedChallan && notificationEvent) {
+      this.deliveryChallanService.notifyChallanEvent(
+        notificationEvent,
+        committedChallan,
+        undefined,
+      );
+    }
+
+    return response!;
+  }
+
   private async findWithRelationsByRequestId(
     requestId: string,
   ): Promise<VendorDcRequest | null> {
@@ -270,8 +491,50 @@ export class IntegrationVendorRequestService {
       relations: {
         vendor: true,
         dc: true,
+        dcItem: true,
       },
     });
+  }
+
+  private assertVerdictPayloadMatches(
+    existing: VendorDcQcVerdict,
+    incoming: {
+      requestId: string;
+      passedQty: number;
+      rejectedQty: number;
+      remarks: string | null;
+    },
+  ): void {
+    const passedMatch = Math.abs(Number(existing.passedQty) - incoming.passedQty) < 0.0001;
+    const rejectedMatch = Math.abs(Number(existing.rejectedQty) - incoming.rejectedQty) < 0.0001;
+    const remarksMatch = (existing.remarks?.trim() || null) === incoming.remarks;
+    const same =
+      existing.requestId === incoming.requestId &&
+      passedMatch &&
+      rejectedMatch &&
+      remarksMatch;
+
+    if (!same) {
+      throw new ConflictException({
+        code: 'VERDICT_PAYLOAD_MISMATCH',
+        message: `Verdict ${existing.verdictId} already exists with different payload`,
+      });
+    }
+  }
+
+  private toVerdictResponse(v: VendorDcQcVerdict): QcVerdictResponse {
+    return {
+      verdictId: v.verdictId,
+      requestId: v.requestId,
+      qcPendingQty: this.roundQty(Number(v.resultQcPendingQty)),
+      qcPassedQty: this.roundQty(Number(v.resultQcPassedQty)),
+      qcRejectedQty: this.roundQty(Number(v.resultQcRejectedQty)),
+      dcStatus: v.resultDcStatus,
+    };
+  }
+
+  private roundQty(n: number): number {
+    return Number(n.toFixed(3));
   }
 
   private assertPayloadMatches(
@@ -310,6 +573,23 @@ export class IntegrationVendorRequestService {
   }
 
   private toResponse(r: VendorDcRequest): VendorDcRequestResponse {
+    const hasDcItem = Boolean(r.dc && r.dcItem);
+    const qcPendingQty = hasDcItem
+      ? this.roundQty(Number(r.dcItem!.qcPendingQty ?? 0))
+      : null;
+    const qcPassedQty = hasDcItem
+      ? this.roundQty(Number(r.dcItem!.qcPassedQty ?? 0))
+      : null;
+    const qcRejectedQty = hasDcItem
+      ? this.roundQty(Number(r.dcItem!.qcRejectedQty ?? 0))
+      : null;
+    const totalReturnedQty = hasDcItem
+      ? this.roundQty(qcPendingQty! + qcPassedQty! + qcRejectedQty!)
+      : null;
+    const actualReceivedQty = hasDcItem
+      ? this.roundQty(Number(r.dcItem!.actualReceivedQty ?? 0))
+      : null;
+
     return {
       requestId: r.requestId,
       status: r.status,
@@ -327,6 +607,11 @@ export class IntegrationVendorRequestService {
       dcNumber: r.dcNumber ?? r.dc?.challanNumber ?? null,
       dcItemId: r.dcItemId ?? null,
       dcStatus: r.dc?.status ?? null,
+      totalReturnedQty,
+      qcPendingQty,
+      qcPassedQty,
+      qcRejectedQty,
+      actualReceivedQty,
       createdAt: r.createdAt.toISOString(),
       dcRaisedAt: r.dcRaisedAt ? r.dcRaisedAt.toISOString() : null,
       cancelledAt: r.cancelledAt ? r.cancelledAt.toISOString() : null,

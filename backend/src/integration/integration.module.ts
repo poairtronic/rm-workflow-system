@@ -7,9 +7,12 @@ import { Vendor } from '../vendor/entities/vendor.entity.js';
 import { DeliveryChallan } from '../delivery-challan/entities/delivery-challan.entity.js';
 import { DeliveryChallanItem } from '../delivery-challan/entities/delivery-challan-item.entity.js';
 import { VendorDcRequest } from '../delivery-challan/entities/vendor-dc-request.entity.js';
+import { VendorDcQcVerdict } from '../delivery-challan/entities/vendor-dc-qc-verdict.entity.js';
+import { DeliveryChallanModule } from '../delivery-challan/delivery-challan.module.js';
 import { IntegrationApiKeyGuard } from './guards/integration-api-key.guard.js';
 import { IntegrationVendorDcEnabledGuard } from './guards/integration-vendor-dc-enabled.guard.js';
 import { IntegrationVendorRequestEnabledGuard } from './guards/integration-vendor-request-enabled.guard.js';
+import { IntegrationQcVerdictEnabledGuard } from './guards/integration-qc-verdict-enabled.guard.js';
 import { IntegrationScService } from './services/integration-sc.service.js';
 import { IntegrationVendorService } from './services/integration-vendor.service.js';
 import { IntegrationDcService } from './services/integration-dc.service.js';
@@ -21,6 +24,7 @@ import { IntegrationVendorRequestController } from './controllers/integration-ve
 
 @Module({
   imports: [
+    DeliveryChallanModule,
     TypeOrmModule.forFeature([
       SalesOrderComponent,
       RmItem,
@@ -29,6 +33,7 @@ import { IntegrationVendorRequestController } from './controllers/integration-ve
       DeliveryChallan,
       DeliveryChallanItem,
       VendorDcRequest,
+      VendorDcQcVerdict,
     ]),
   ],
   controllers: [
@@ -45,6 +50,7 @@ import { IntegrationVendorRequestController } from './controllers/integration-ve
     IntegrationApiKeyGuard,
     IntegrationVendorDcEnabledGuard,
     IntegrationVendorRequestEnabledGuard,
+    IntegrationQcVerdictEnabledGuard,
   ],
 })
 export class IntegrationModule {}

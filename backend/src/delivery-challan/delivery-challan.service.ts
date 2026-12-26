@@ -1,4 +1,4 @@
-import { Injectable, Logger, BadRequestException, NotFoundException, ConflictException, Optional } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, NotFoundException, ConflictException, HttpException, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryRunner, LessThan, In, EntityManager, Like } from 'typeorm';
@@ -7,7 +7,8 @@ import { DeliveryChallanItem } from './entities/delivery-challan-item.entity.js'
 import { DcMovement, DcMovementStatus } from './entities/dc-movement.entity.js';
 import { DcQcInspection } from './entities/dc-qc-inspection.entity.js';
 import { DcReworkItem, ReworkItemStatus } from './entities/dc-rework-item.entity.js';
-import { VendorDcRequest, VendorDcRequestStatus } from './entities/vendor-dc-request.entity.js';
+import { VendorDcRequest, VendorDcRequestStatus, VendorDcVerificationMode } from './entities/vendor-dc-request.entity.js';
+import { VendorDcQcVerdict } from './entities/vendor-dc-qc-verdict.entity.js';
 import { CreateDeliveryChallanDto } from './dto/create-delivery-challan.dto.js';
 import { ReturnDeliveryChallanDto } from './dto/return-delivery-challan.dto.js';
 import { QcInspectDeliveryChallanDto } from './dto/qc-inspect-delivery-challan.dto.js';
@@ -2584,224 +2585,17 @@ export class DeliveryChallanService {
     await queryRunner.startTransaction();
 
     try {
-      const challan = await queryRunner.manager.findOne(DeliveryChallan, {
-        where: { id: challanId },
-        lock: { mode: 'pessimistic_write' },
-      });
+      const { challan, notificationEvent } = await this.qcInspectChallanInTransaction(
+        queryRunner.manager,
+        challanId,
+        dto,
+        userId,
+        { source: 'manual' },
+      );
 
-      if (!challan) {
-        throw new NotFoundException(`Delivery Challan ${challanId} not found`);
-      }
-
-      const challanWithRelations = await queryRunner.manager.findOne(DeliveryChallan, {
-        where: { id: challanId },
-        relations: {
-          vendor: true,
-          sc: { purchaseOrder: true },
-        },
-      });
-
-      if (challanWithRelations) {
-        challan.vendor = challanWithRelations.vendor;
-        challan.sc = challanWithRelations.sc;
-      }
-
-      const items = await queryRunner.manager.find(DeliveryChallanItem, {
-        where: { challanId: challan.id },
-        relations: { product: true, bin: true, sc: { purchaseOrder: true } },
-      });
-      challan.items = items;
-
-      const stockRepo = queryRunner.manager.getRepository(StockBalance);
-      const txRepo = queryRunner.manager.getRepository(StockTransaction);
-      const itemRepo = queryRunner.manager.getRepository(DeliveryChallanItem);
-      const movementRepo = queryRunner.manager.getRepository(DcMovement);
-      const qcLogRepo = queryRunner.manager.getRepository(DcQcInspection);
-      const reworkRepo = queryRunner.manager.getRepository(DcReworkItem);
-
-      for (const inspectDto of dto.items) {
-        const challanItem = challan.items.find(i => i.id === inspectDto.itemId);
-        if (!challanItem) {
-          throw new BadRequestException(`Item ${inspectDto.itemId} not found on Challan`);
-        }
-
-        const passedQty = Number(inspectDto.passedQty || 0);
-        const rejectedQty = Number(inspectDto.rejectedQty || 0);
-
-        if (passedQty < 0 || rejectedQty < 0) {
-          throw new BadRequestException('Passed and rejected quantities cannot be negative');
-        }
-
-        if (passedQty + rejectedQty <= 0) {
-          throw new BadRequestException(`Either passedQty or rejectedQty must be greater than zero for item ${inspectDto.itemId}`);
-        }
-
-        const pendingQc = Number(challanItem.qcPendingQty || 0);
-        if (passedQty + rejectedQty > pendingQc + 0.0001) {
-          throw new BadRequestException(
-            `Sum of passed (${passedQty}) and rejected (${rejectedQty}) cannot exceed pending QC quantity (${pendingQc}) for item ${inspectDto.itemId}`
-          );
-        }
-
-        // 1. Decrement pending QC and increment passed/rejected counters
-        challanItem.qcPendingQty = Number(challanItem.qcPendingQty) - (passedQty + rejectedQty);
-        challanItem.qcPassedQty = Number(challanItem.qcPassedQty || 0) + passedQty;
-        challanItem.qcRejectedQty = Number(challanItem.qcRejectedQty || 0) + rejectedQty;
-        // Keep legacy quantityReturned aligned with total accounted returned goods
-        challanItem.quantityReturned = Number(challanItem.qcPassedQty) + Number(challanItem.qcRejectedQty);
-
-        // 2. Type 1 vs Type 2 Logic on Pass
-        if (
-          challan.type === DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD ||
-          challan.type === DeliveryChallanType.SPL_PROCESS
-        ) {
-          // ─── TYPE 1: PROCESS RETURN ───────────────────────────────────────
-          // Zero warehouse stock movement. Update DcMovement running ledger.
-          if (passedQty > 0) {
-            const movement = await movementRepo.findOne({
-              where: { challanId: challan.id, challanItemId: challanItem.id },
-            });
-            if (movement) {
-              movement.returnedQty = Number(movement.returnedQty || 0) + passedQty;
-              const totalDispatched = Number(movement.dispatchedQty);
-              movement.status =
-                Number(movement.returnedQty) >= totalDispatched
-                  ? DcMovementStatus.RETURNED
-                  : DcMovementStatus.PARTIALLY_RETURNED;
-              movement.updatedAt = new Date();
-              await movementRepo.save(movement);
-            }
-          }
-        } else {
-          // ─── TYPE 2: GENERAL INVENTORY STOCK CONVERSION RETURN ───────────
-          // Atomic stock credit to warehouse bin
-          if (passedQty > 0) {
-            const actualInwardQty =
-              inspectDto.actualStoreInwardQty !== undefined && inspectDto.actualStoreInwardQty !== null
-                ? Number(inspectDto.actualStoreInwardQty)
-                : Number(challanItem.actualReceivedQty || 0) > 0
-                  ? Number(challanItem.actualReceivedQty)
-                  : passedQty;
-
-            const targetProductId =
-              challanItem.outputProductId ||
-              challanItem.productId;
-
-            const targetBinId =
-              inspectDto.targetBinId ||
-              challanItem.returnTargetBinId ||
-              challanItem.outputBinId ||
-              challanItem.binId;
-
-            if (targetProductId && targetBinId && actualInwardQty > 0) {
-              let balance = await stockRepo.findOne({
-                where: { productId: targetProductId, binId: targetBinId },
-                lock: { mode: 'pessimistic_write' },
-              });
-
-              if (!balance) {
-                balance = stockRepo.create({
-                  productId: targetProductId,
-                  binId: targetBinId,
-                  currentQuantity: 0,
-                });
-              }
-
-              balance.currentQuantity = Number(balance.currentQuantity) + actualInwardQty;
-              await stockRepo.save(balance);
-
-              const transaction = txRepo.create({
-                productId: targetProductId,
-                destinationBinId: targetBinId,
-                transactionType: TransactionType.DC_RETURN,
-                quantity: actualInwardQty,
-                referenceId: challan.id,
-                referenceType: 'DELIVERY_CHALLAN_TYPE_2_QC_PASS',
-                createdById: userId,
-                remarks: `Inward stock conversion QC Pass via Delivery Challan Type 2 ${challan.challanNumber} (Passed Qty: ${passedQty}, Store Inward: ${actualInwardQty})`,
-              });
-              await txRepo.save(transaction);
-            }
-          }
-        }
-
-        // 3. Rework item creation if items failed QC
-        if (rejectedQty > 0) {
-          const sc = challanItem.sc || challan.sc;
-          const po = (sc as any)?.purchaseOrder;
-          const resolvedPoNumber = challan.poNumber || po?.poNumber || null;
-          const resolvedPartLabel = challanItem.poPartLabel || (resolvedPoNumber ? `${resolvedPoNumber} - ${challanItem.partNumber || challanItem.partName || challanItem.product?.name || 'Material'}` : challanItem.partNumber || challanItem.product?.code || 'Defective Material');
-          const resolvedPartName = challanItem.poPartLabel || challanItem.partName || challanItem.product?.name || resolvedPartLabel;
-
-          const reworkItem = reworkRepo.create({
-            sourceDcId: challan.id,
-            sourceDcNumber: challan.challanNumber,
-            dcType: challan.type,
-            scId: challanItem.scId || challan.scId || null,
-            scNumber: sc?.scNumber || null,
-            poId: po?.id || null,
-            poNumber: resolvedPoNumber,
-            productId: challanItem.productId || challanItem.product?.id || null,
-            productName: resolvedPartName,
-            partNumber: resolvedPartLabel,
-            uom: challanItem.product?.uom || 'PCS',
-            originalVendorId: challan.vendorId,
-            originalVendorName: challan.vendor?.name || 'Original Vendor',
-            rejectedQty,
-            qcRemarks: inspectDto.qcRemarks || null,
-            reworkStatus: ReworkItemStatus.PENDING_ACK,
-          });
-          await queryRunner.manager.save(reworkItem);
-        }
-
-        // 4. Log immutable QC inspection audit entry
-        const inspectionLog = qcLogRepo.create({
-          challanId: challan.id,
-          challanItemId: challanItem.id,
-          batchReceivedQty: passedQty + rejectedQty,
-          passedQty,
-          rejectedQty,
-          actualInwardQty: inspectDto.actualStoreInwardQty ?? null,
-          remarks: inspectDto.qcRemarks || dto.remarks || null,
-          inspectedById: userId,
-          inspectedAt: new Date(dto.inspectionDate || Date.now()),
-        });
-        await queryRunner.manager.save(inspectionLog);
-
-        await itemRepo.save(challanItem);
-      }
-
-      // 5. Evaluate parent DC status
-      const updatedItems = await itemRepo.find({ where: { challanId: challan.id } });
-      const isType1 = challan.type === DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD;
-      const allFullyAccounted = updatedItems.every(i => {
-        const target = !isType1
-          ? Number(i.expectedReturnQty ?? i.expectedOutputQuantity ?? i.quantityDispatched)
-          : Number(i.quantityDispatched);
-        const accounted = Number(i.qcPassedQty || 0) + Number(i.qcRejectedQty || 0);
-        const inQc = Number(i.qcPendingQty || 0);
-        return accounted >= target - 0.0001 && inQc <= 0.0001;
-      });
-
-      if (allFullyAccounted) {
-        challan.status = DeliveryChallanStatus.CLOSED;
-      } else {
-        challan.status = DeliveryChallanStatus.PARTIALLY_RETURNED;
-      }
-
-      if (dto.remarks) {
-        challan.verificationRemarks = dto.remarks;
-      }
-
-      await queryRunner.manager.save(challan);
       await queryRunner.commitTransaction();
 
-      if (challan.status === DeliveryChallanStatus.CLOSED) {
-        this.fireNotification('DC_CLOSED', challan, userId);
-      } else {
-        this.fireNotification('DC_PARTIALLY_RETURNED', challan, userId);
-      }
-
+      this.fireNotification(notificationEvent, challan, userId);
       return challan;
     } catch (error) {
       await queryRunner.rollbackTransaction();
@@ -2809,6 +2603,271 @@ export class DeliveryChallanService {
     } finally {
       await queryRunner.release();
     }
+  }
+
+  /**
+   * Executes QC inspection inside an existing transactional EntityManager.
+   * Caller is responsible for commit/rollback and firing notifications post-commit.
+   */
+  async qcInspectChallanInTransaction(
+    manager: EntityManager,
+    challanId: string,
+    dto: QcInspectDeliveryChallanDto,
+    userId: string | null,
+    options?: { source?: 'manual' | 'integration' },
+  ): Promise<{ challan: DeliveryChallan; notificationEvent: 'DC_CLOSED' | 'DC_PARTIALLY_RETURNED' }> {
+    const source = options?.source ?? 'manual';
+
+    const challan = await manager.findOne(DeliveryChallan, {
+      where: { id: challanId },
+      lock: { mode: 'pessimistic_write' },
+    });
+
+    if (!challan) {
+      throw new NotFoundException(`Delivery Challan ${challanId} not found`);
+    }
+
+    const challanWithRelations = await manager.findOne(DeliveryChallan, {
+      where: { id: challanId },
+      relations: {
+        vendor: true,
+        sc: { purchaseOrder: true },
+      },
+    });
+
+    if (challanWithRelations) {
+      challan.vendor = challanWithRelations.vendor;
+      challan.sc = challanWithRelations.sc;
+    }
+
+    const items = await manager.find(DeliveryChallanItem, {
+      where: { challanId: challan.id },
+      relations: { product: true, bin: true, sc: { purchaseOrder: true } },
+    });
+    challan.items = items;
+
+    if (source !== 'integration' && process.env.INTEGRATION_QC_VERDICT_ENABLED === 'true') {
+      const submittedRequestIds = Array.from(
+        new Set(
+          dto.items
+            .map((inspectDto) => challan.items.find((i) => i.id === inspectDto.itemId)?.requestId)
+            .filter((rid): rid is string => Boolean(rid)),
+        ),
+      );
+      if (submittedRequestIds.length > 0) {
+        const singleLinked = await manager.getRepository(VendorDcRequest).findOne({
+          where: {
+            requestId: In(submittedRequestIds),
+            verificationMode: VendorDcVerificationMode.SINGLE,
+          },
+        });
+        if (singleLinked) {
+          throw new ConflictException({
+            code: 'SINGLE_MODE_QC_MANAGED_BY_PRODUCTION',
+            message: `Manual QC is blocked for SINGLE-mode vendor DC request ${singleLinked.requestId}; QC verdict is managed by Production`,
+          });
+        }
+      }
+    }
+
+    const stockRepo = manager.getRepository(StockBalance);
+    const txRepo = manager.getRepository(StockTransaction);
+    const itemRepo = manager.getRepository(DeliveryChallanItem);
+    const movementRepo = manager.getRepository(DcMovement);
+    const qcLogRepo = manager.getRepository(DcQcInspection);
+    const reworkRepo = manager.getRepository(DcReworkItem);
+
+    for (const inspectDto of dto.items) {
+      const challanItem = challan.items.find(i => i.id === inspectDto.itemId);
+      if (!challanItem) {
+        throw new BadRequestException(`Item ${inspectDto.itemId} not found on Challan`);
+      }
+
+      const passedQty = Number(inspectDto.passedQty || 0);
+      const rejectedQty = Number(inspectDto.rejectedQty || 0);
+
+      if (passedQty < 0 || rejectedQty < 0) {
+        throw new BadRequestException('Passed and rejected quantities cannot be negative');
+      }
+
+      if (passedQty + rejectedQty <= 0) {
+        throw new BadRequestException(`Either passedQty or rejectedQty must be greater than zero for item ${inspectDto.itemId}`);
+      }
+
+      const pendingQc = Number(challanItem.qcPendingQty || 0);
+      if (passedQty + rejectedQty > pendingQc + 0.0001) {
+        throw new BadRequestException(
+          `Sum of passed (${passedQty}) and rejected (${rejectedQty}) cannot exceed pending QC quantity (${pendingQc}) for item ${inspectDto.itemId}`
+        );
+      }
+
+      // 1. Decrement pending QC and increment passed/rejected counters
+      challanItem.qcPendingQty = Number(challanItem.qcPendingQty) - (passedQty + rejectedQty);
+      challanItem.qcPassedQty = Number(challanItem.qcPassedQty || 0) + passedQty;
+      challanItem.qcRejectedQty = Number(challanItem.qcRejectedQty || 0) + rejectedQty;
+      // Keep legacy quantityReturned aligned with total accounted returned goods
+      challanItem.quantityReturned = Number(challanItem.qcPassedQty) + Number(challanItem.qcRejectedQty);
+
+      // 2. Type 1 vs Type 2 Logic on Pass
+      if (
+        challan.type === DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD ||
+        challan.type === DeliveryChallanType.SPL_PROCESS
+      ) {
+        // ─── TYPE 1: PROCESS RETURN ───────────────────────────────────────
+        // Zero warehouse stock movement. Update DcMovement running ledger.
+        if (passedQty > 0) {
+          const movement = await movementRepo.findOne({
+            where: { challanId: challan.id, challanItemId: challanItem.id },
+          });
+          if (movement) {
+            movement.returnedQty = Number(movement.returnedQty || 0) + passedQty;
+            const totalDispatched = Number(movement.dispatchedQty);
+            movement.status =
+              Number(movement.returnedQty) >= totalDispatched
+                ? DcMovementStatus.RETURNED
+                : DcMovementStatus.PARTIALLY_RETURNED;
+            movement.updatedAt = new Date();
+            await movementRepo.save(movement);
+          }
+        }
+      } else {
+        // ─── TYPE 2: GENERAL INVENTORY STOCK CONVERSION RETURN ───────────
+        // Atomic stock credit to warehouse bin
+        if (passedQty > 0) {
+          const actualInwardQty =
+            inspectDto.actualStoreInwardQty !== undefined && inspectDto.actualStoreInwardQty !== null
+              ? Number(inspectDto.actualStoreInwardQty)
+              : Number(challanItem.actualReceivedQty || 0) > 0
+                ? Number(challanItem.actualReceivedQty)
+                : passedQty;
+
+          const targetProductId =
+            challanItem.outputProductId ||
+            challanItem.productId;
+
+          const targetBinId =
+            inspectDto.targetBinId ||
+            challanItem.returnTargetBinId ||
+            challanItem.outputBinId ||
+            challanItem.binId;
+
+          if (targetProductId && targetBinId && actualInwardQty > 0) {
+            let balance = await stockRepo.findOne({
+              where: { productId: targetProductId, binId: targetBinId },
+              lock: { mode: 'pessimistic_write' },
+            });
+
+            if (!balance) {
+              balance = stockRepo.create({
+                productId: targetProductId,
+                binId: targetBinId,
+                currentQuantity: 0,
+              });
+            }
+
+            balance.currentQuantity = Number(balance.currentQuantity) + actualInwardQty;
+            await stockRepo.save(balance);
+
+            const transaction = txRepo.create({
+              productId: targetProductId,
+              destinationBinId: targetBinId,
+              transactionType: TransactionType.DC_RETURN,
+              quantity: actualInwardQty,
+              referenceId: challan.id,
+              referenceType: 'DELIVERY_CHALLAN_TYPE_2_QC_PASS',
+              createdById: userId ?? undefined,
+              remarks: `Inward stock conversion QC Pass via Delivery Challan Type 2 ${challan.challanNumber} (Passed Qty: ${passedQty}, Store Inward: ${actualInwardQty})`,
+            });
+            await txRepo.save(transaction);
+          }
+        }
+      }
+
+      // 3. Rework item creation if items failed QC
+      if (rejectedQty > 0) {
+        const sc = challanItem.sc || challan.sc;
+        const po = (sc as any)?.purchaseOrder;
+        const resolvedPoNumber = challan.poNumber || po?.poNumber || null;
+        const resolvedPartLabel = challanItem.poPartLabel || (resolvedPoNumber ? `${resolvedPoNumber} - ${challanItem.partNumber || challanItem.partName || challanItem.product?.name || 'Material'}` : challanItem.partNumber || challanItem.product?.code || 'Defective Material');
+        const resolvedPartName = challanItem.poPartLabel || challanItem.partName || challanItem.product?.name || resolvedPartLabel;
+
+        const reworkItem = reworkRepo.create({
+          sourceDcId: challan.id,
+          sourceDcNumber: challan.challanNumber,
+          dcType: challan.type,
+          scId: challanItem.scId || challan.scId || null,
+          scNumber: sc?.scNumber || null,
+          poId: po?.id || null,
+          poNumber: resolvedPoNumber,
+          productId: challanItem.productId || challanItem.product?.id || null,
+          productName: resolvedPartName,
+          partNumber: resolvedPartLabel,
+          uom: challanItem.product?.uom || 'PCS',
+          originalVendorId: challan.vendorId,
+          originalVendorName: challan.vendor?.name || 'Original Vendor',
+          rejectedQty,
+          qcRemarks: inspectDto.qcRemarks || null,
+          reworkStatus: ReworkItemStatus.PENDING_ACK,
+        });
+        await manager.save(reworkItem);
+      }
+
+      // 4. Log immutable QC inspection audit entry
+      const inspectionLog = qcLogRepo.create({
+        challanId: challan.id,
+        challanItemId: challanItem.id,
+        batchReceivedQty: passedQty + rejectedQty,
+        passedQty,
+        rejectedQty,
+        actualInwardQty: inspectDto.actualStoreInwardQty ?? null,
+        remarks: inspectDto.qcRemarks || dto.remarks || null,
+        inspectedById: userId ?? null,
+        inspectedAt: new Date(dto.inspectionDate || Date.now()),
+      });
+      await manager.save(inspectionLog);
+
+      await itemRepo.save(challanItem);
+    }
+
+    // 5. Evaluate parent DC status
+    const updatedItems = await itemRepo.find({ where: { challanId: challan.id } });
+    challan.items = updatedItems;
+    const isType1 = challan.type === DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD;
+    const allFullyAccounted = updatedItems.every(i => {
+      const target = !isType1
+        ? Number(i.expectedReturnQty ?? i.expectedOutputQuantity ?? i.quantityDispatched)
+        : Number(i.quantityDispatched);
+      const accounted = Number(i.qcPassedQty || 0) + Number(i.qcRejectedQty || 0);
+      const inQc = Number(i.qcPendingQty || 0);
+      return accounted >= target - 0.0001 && inQc <= 0.0001;
+    });
+
+    if (allFullyAccounted) {
+      challan.status = DeliveryChallanStatus.CLOSED;
+    } else {
+      challan.status = DeliveryChallanStatus.PARTIALLY_RETURNED;
+    }
+
+    if (dto.remarks) {
+      challan.verificationRemarks = dto.remarks;
+    }
+
+    await manager.save(challan);
+
+    const notificationEvent =
+      challan.status === DeliveryChallanStatus.CLOSED
+        ? 'DC_CLOSED'
+        : 'DC_PARTIALLY_RETURNED';
+
+    return { challan, notificationEvent };
+  }
+
+  public notifyChallanEvent(
+    eventType: string,
+    challan: DeliveryChallan,
+    actorUserId?: string,
+  ): void {
+    this.fireNotification(eventType, challan, actorUserId);
   }
 
   /**
@@ -2902,10 +2961,33 @@ export class DeliveryChallanService {
 
       if (isSameVendor && item.sourceDcId) {
         // Same vendor rework: Keep same DC number and all original details, update dispatch date to current date
-        const existingDc = await queryRunner.manager.findOne(DeliveryChallan, {
-          where: { id: item.sourceDcId },
-          relations: { items: true },
-        });
+        const verdictFlagEnabled = process.env.INTEGRATION_QC_VERDICT_ENABLED === 'true';
+        let existingDc: DeliveryChallan | null = null;
+        if (verdictFlagEnabled) {
+          existingDc = await queryRunner.manager.findOne(DeliveryChallan, {
+            where: { id: item.sourceDcId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (existingDc) {
+            existingDc.items = await queryRunner.manager.find(DeliveryChallanItem, {
+              where: { challanId: existingDc.id },
+            });
+            const linkedPendingItem = existingDc.items.find(
+              (it) => Boolean(it.requestId) && Number(it.qcPendingQty || 0) > 0.0001,
+            );
+            if (linkedPendingItem) {
+              throw new ConflictException({
+                code: 'QC_PENDING_EXISTS',
+                message: `Cannot re-dispatch rework on linked DC ${existingDc.challanNumber} while qcPendingQty (${Number(linkedPendingItem.qcPendingQty)}) > 0`,
+              });
+            }
+          }
+        } else {
+          existingDc = await queryRunner.manager.findOne(DeliveryChallan, {
+            where: { id: item.sourceDcId },
+            relations: { items: true },
+          });
+        }
 
         if (existingDc) {
           existingDc.dispatchDate = dispatchDate;
@@ -4017,6 +4099,58 @@ export class DeliveryChallanService {
     await queryRunner.startTransaction();
 
     try {
+      if (process.env.INTEGRATION_QC_VERDICT_ENABLED === 'true') {
+        const lockedDc = await queryRunner.manager.findOne(DeliveryChallan, {
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!lockedDc) {
+          throw new NotFoundException(`Delivery Challan not found`);
+        }
+        if (lockedDc.status === DeliveryChallanStatus.CLOSED) {
+          throw new BadRequestException(`Cannot delete Delivery Challan #${lockedDc.challanNumber} because it is already CLOSED.`);
+        }
+        const lockedItems = await queryRunner.manager.find(DeliveryChallanItem, {
+          where: { challanId: id },
+        });
+        const linkedReqIds = lockedItems
+          .map((i) => i.requestId)
+          .filter((rid): rid is string => Boolean(rid));
+        const hasLinkedRequest =
+          linkedReqIds.length > 0 ||
+          Boolean(
+            await queryRunner.manager.getRepository(VendorDcRequest).findOne({
+              where: { dcId: id },
+            }),
+          );
+        if (hasLinkedRequest) {
+          const hasReturnedQty = lockedItems.some(
+            (i) =>
+              Boolean(i.requestId) &&
+              (Number(i.qcPendingQty || 0) > 0.0001 ||
+                Number(i.qcPassedQty || 0) > 0.0001 ||
+                Number(i.qcRejectedQty || 0) > 0.0001 ||
+                Number(i.actualReceivedQty || 0) > 0.0001 ||
+                Number(i.quantityReturned || 0) > 0.0001),
+          );
+          const verdictWhere: any[] = [{ challanId: id }];
+          if (linkedReqIds.length > 0) {
+            verdictWhere.push({ requestId: In(linkedReqIds) });
+          }
+          const hasVerdict = Boolean(
+            await queryRunner.manager.getRepository(VendorDcQcVerdict).findOne({
+              where: verdictWhere,
+            }),
+          );
+          if (hasReturnedQty || hasVerdict) {
+            throw new ConflictException({
+              code: 'LINKED_DC_HAS_RETURN_OR_VERDICT',
+              message: `Cannot delete linked Delivery Challan #${lockedDc.challanNumber} because it has returned or verdict quantity`,
+            });
+          }
+        }
+      }
+
       // 1. Revert stock transactions if any exist for this DC
       const stockTxRepo = queryRunner.manager.getRepository(StockTransaction);
       const stockBalanceRepo = queryRunner.manager.getRepository(StockBalance);
@@ -4082,6 +4216,9 @@ export class DeliveryChallanService {
       return { success: true, message: `Delivery Challan #${dc.challanNumber} deleted successfully` };
     } catch (err: any) {
       await queryRunner.rollbackTransaction();
+      if (err instanceof HttpException) {
+        throw err;
+      }
       this.logger.error(`Failed to delete Delivery Challan #${dc.challanNumber}: ${err.message}`, err.stack);
       throw new BadRequestException(`Failed to delete Delivery Challan: ${err.message}`);
     } finally {
@@ -4134,6 +4271,47 @@ export class DeliveryChallanService {
     await queryRunner.startTransaction();
 
     try {
+      if (process.env.INTEGRATION_QC_VERDICT_ENABLED === 'true' && item.requestId) {
+        const lockedDc = await queryRunner.manager.findOne(DeliveryChallan, {
+          where: { id: challanId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!lockedDc) {
+          throw new NotFoundException(`Delivery Challan not found`);
+        }
+        if (lockedDc.status === DeliveryChallanStatus.CLOSED) {
+          throw new BadRequestException(`Cannot delete items from Delivery Challan #${lockedDc.challanNumber} because it is already CLOSED.`);
+        }
+        const lockedItem = await queryRunner.manager.findOne(DeliveryChallanItem, {
+          where: { id: itemId, challanId },
+        });
+        if (!lockedItem) {
+          throw new NotFoundException(`Item not found on Delivery Challan #${lockedDc.challanNumber}`);
+        }
+        if (lockedItem.requestId) {
+          const hasReturnedQty =
+            Number(lockedItem.qcPendingQty || 0) > 0.0001 ||
+            Number(lockedItem.qcPassedQty || 0) > 0.0001 ||
+            Number(lockedItem.qcRejectedQty || 0) > 0.0001 ||
+            Number(lockedItem.actualReceivedQty || 0) > 0.0001 ||
+            Number(lockedItem.quantityReturned || 0) > 0.0001;
+          const hasVerdict = Boolean(
+            await queryRunner.manager.getRepository(VendorDcQcVerdict).findOne({
+              where: [
+                { challanItemId: itemId },
+                { requestId: lockedItem.requestId },
+              ],
+            }),
+          );
+          if (hasReturnedQty || hasVerdict) {
+            throw new ConflictException({
+              code: 'LINKED_DC_HAS_RETURN_OR_VERDICT',
+              message: `Cannot delete linked item ${itemId} on Delivery Challan #${lockedDc.challanNumber} because it has returned or verdict quantity`,
+            });
+          }
+        }
+      }
+
       // Revert stock if applicable for this item
       if (item.productId && item.binId && (dc.type === DeliveryChallanType.GENERAL_INVENTORY_OUTWARD || item.isExtraItem)) {
         const stockBalanceRepo = queryRunner.manager.getRepository(StockBalance);
@@ -4194,6 +4372,9 @@ export class DeliveryChallanService {
       };
     } catch (err: any) {
       await queryRunner.rollbackTransaction();
+      if (err instanceof HttpException) {
+        throw err;
+      }
       this.logger.error(`Failed to delete item from DC #${dc.challanNumber}: ${err.message}`, err.stack);
       throw new BadRequestException(`Failed to delete item: ${err.message}`);
     } finally {

@@ -6,6 +6,7 @@ import { DcMovement } from './entities/dc-movement.entity.js';
 import { DcQcInspection } from './entities/dc-qc-inspection.entity.js';
 import { DcReworkItem } from './entities/dc-rework-item.entity.js';
 import { VendorDcRequest } from './entities/vendor-dc-request.entity.js';
+import { VendorDcQcVerdict } from './entities/vendor-dc-qc-verdict.entity.js';
 import { DeliveryChallanController } from './delivery-challan.controller.js';
 import { VendorDcRequestUiController } from './vendor-dc-request-ui.controller.js';
 import { SalesOrderComponent } from '../sc/entities/sc.entity.js';
@@ -29,6 +30,7 @@ import { MercIndentLineItem } from '../merc-indent/entities/merc-indent-line-ite
       DcQcInspection,
       DcReworkItem,
       VendorDcRequest,
+      VendorDcQcVerdict,
       SalesOrderComponent,
       UploadedFile,
       Attachment,
