@@ -63,6 +63,18 @@ export class VendorDcQcVerdict {
   @Column({ name: 'result_dc_status', type: 'varchar', length: 30 })
   resultDcStatus: string;
 
+  @Column({ name: 'qc_mode', type: 'varchar', length: 16, nullable: true })
+  qcMode?: string | null;
+
+  @Column({ name: 'is_final', type: 'boolean', nullable: true })
+  isFinal?: boolean | null;
+
+  @Column({ name: 'rework_ref', type: 'uuid', nullable: true })
+  reworkRef?: string | null;
+
+  @Column({ name: 'parent_rework_ref', type: 'uuid', nullable: true })
+  parentReworkRef?: string | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }

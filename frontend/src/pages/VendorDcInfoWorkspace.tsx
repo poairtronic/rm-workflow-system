@@ -9,6 +9,7 @@ interface VendorDcRequestItem {
   requestId: string;
   status: 'PENDING' | 'DC_RAISED' | 'CANCELLED';
   verificationMode: 'SINGLE' | 'DUAL';
+  qcMode?: 'RM' | 'BOTH' | 'PRODUCTION' | null;
   vendorId: string;
   vendorName: string;
   rmScId: string | null;
@@ -57,14 +58,23 @@ export function VendorDcInfoWorkspace() {
   const [submitting, setSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
-  const { data: flagStatus, isLoading: flagLoading } = useQuery<{ enabled: boolean }>({
+  const { data: flagStatus, isLoading: flagLoading } = useQuery<{
+    enabled: boolean;
+    vendorDcV2Enabled?: boolean;
+  }>({
     queryKey: ['vendor-dc-requests-status'],
-    queryFn: () => api.get<{ enabled: boolean }>('/api/vendor-dc-requests/status', 'json', true),
+    queryFn: () =>
+      api.get<{ enabled: boolean; vendorDcV2Enabled?: boolean }>(
+        '/api/vendor-dc-requests/status',
+        'json',
+        true,
+      ),
     staleTime: 30000,
     retry: false,
   });
 
   const enabled = flagStatus?.enabled === true;
+  const vendorDcV2Enabled = flagStatus?.vendorDcV2Enabled === true;
 
   const {
     data: requests = [],
@@ -167,12 +177,32 @@ export function VendorDcInfoWorkspace() {
       await queryClient.invalidateQueries({ queryKey: ['vendor-dc-requests'] });
       await queryClient.invalidateQueries({ queryKey: ['vendor-dc-requests-pending-count'] });
     } catch (err: any) {
-      const msg =
-        err?.data?.message ||
-        err?.response?.data?.message ||
-        err?.message ||
-        'Failed to raise DC';
-      setModalError(Array.isArray(msg) ? msg.join(', ') : String(msg));
+      const code =
+        err?.data?.code ||
+        err?.data?.error?.code ||
+        err?.response?.data?.code ||
+        err?.response?.data?.error?.code;
+      if (vendorDcV2Enabled && code === 'RM_ITEM_REQUIRED') {
+        const rawMsg =
+          err?.data?.message ||
+          err?.data?.error?.message ||
+          err?.response?.data?.message ||
+          err?.response?.data?.error?.message ||
+          'Product name does not uniquely match an RM item on this SC.';
+        const msgText = Array.isArray(rawMsg) ? rawMsg.join(', ') : String(rawMsg);
+        setModalError(
+          msgText.includes('DC Type 1')
+            ? msgText
+            : `${msgText} Please raise this request from DC Type 1 to pick the matching RM item.`,
+        );
+      } else {
+        const msg =
+          err?.data?.message ||
+          err?.response?.data?.message ||
+          err?.message ||
+          'Failed to raise DC';
+        setModalError(Array.isArray(msg) ? msg.join(', ') : String(msg));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -300,7 +330,7 @@ export function VendorDcInfoWorkspace() {
                   </td>
                   <td className="px-3 py-2.5">
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                      {req.verificationMode}
+                      {vendorDcV2Enabled && req.qcMode ? req.qcMode : req.verificationMode}
                     </span>
                   </td>
                   <td className="px-3 py-2.5">
@@ -392,8 +422,12 @@ export function VendorDcInfoWorkspace() {
                   <div className="font-semibold text-slate-900 dark:text-white mt-0.5">{activeReq.operationName}</div>
                 </div>
                 <div>
-                  <div className="text-slate-500">Verification Mode</div>
-                  <div className="font-semibold text-slate-900 dark:text-white mt-0.5">{activeReq.verificationMode}</div>
+                  <div className="text-slate-500">QC Mode</div>
+                  <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                    {vendorDcV2Enabled && activeReq.qcMode
+                      ? activeReq.qcMode
+                      : activeReq.verificationMode}
+                  </div>
                 </div>
                 <div>
                   <div className="text-slate-500">Request ID</div>

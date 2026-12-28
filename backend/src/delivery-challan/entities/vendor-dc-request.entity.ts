@@ -25,6 +25,12 @@ export enum VendorDcVerificationMode {
   DUAL = 'DUAL',
 }
 
+export enum VendorDcQcMode {
+  RM = 'RM',
+  BOTH = 'BOTH',
+  PRODUCTION = 'PRODUCTION',
+}
+
 @Entity('vendor_dc_requests')
 @Index('IDX_vendor_dc_requests_status', ['status'])
 @Index('IDX_vendor_dc_requests_vendor_id', ['vendorId'])
@@ -50,6 +56,21 @@ export class VendorDcRequest {
     default: VendorDcVerificationMode.SINGLE,
   })
   verificationMode: VendorDcVerificationMode;
+
+  @Column({ name: 'qc_mode', type: 'varchar', length: 16, nullable: true })
+  qcMode?: VendorDcQcMode | null;
+
+  @Column({ name: 'rm_verdict_passed_qty', type: 'numeric', precision: 12, scale: 3, nullable: true })
+  rmVerdictPassedQty?: number | null;
+
+  @Column({ name: 'rm_verdict_rejected_qty', type: 'numeric', precision: 12, scale: 3, nullable: true })
+  rmVerdictRejectedQty?: number | null;
+
+  @Column({ name: 'rm_verdict_remarks', type: 'text', nullable: true })
+  rmVerdictRemarks?: string | null;
+
+  @Column({ name: 'rm_verdict_recorded_at', type: 'timestamptz', nullable: true })
+  rmVerdictRecordedAt?: Date | null;
 
   @Column({ name: 'vendor_id', type: 'uuid' })
   vendorId: string;

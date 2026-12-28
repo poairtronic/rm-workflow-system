@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
+  IsBoolean,
   IsEnum,
   IsNotEmpty,
   IsNumber,
@@ -17,6 +18,7 @@ import {
 } from 'class-validator';
 import { DataSource, Repository } from 'typeorm';
 import {
+  VendorDcQcMode,
   VendorDcRequest,
   VendorDcRequestStatus,
   VendorDcVerificationMode,
@@ -25,6 +27,7 @@ import { Vendor } from '../../vendor/entities/vendor.entity.js';
 import { SalesOrderComponent } from '../../sc/entities/sc.entity.js';
 import { DeliveryChallan } from '../../delivery-challan/entities/delivery-challan.entity.js';
 import { DeliveryChallanItem } from '../../delivery-challan/entities/delivery-challan-item.entity.js';
+import { DcReworkItem, ReworkItemStatus } from '../../delivery-challan/entities/dc-rework-item.entity.js';
 import { VendorDcQcVerdict } from '../../delivery-challan/entities/vendor-dc-qc-verdict.entity.js';
 import { DeliveryChallanService } from '../../delivery-challan/delivery-challan.service.js';
 
@@ -67,6 +70,10 @@ export class CreateVendorDcRequestDto {
   verificationMode: VendorDcVerificationMode;
 
   @IsOptional()
+  @IsEnum(VendorDcQcMode)
+  qcMode?: VendorDcQcMode | null;
+
+  @IsOptional()
   @IsString()
   @MaxLength(2000)
   notes?: string | null;
@@ -88,6 +95,46 @@ export class SubmitQcVerdictDto {
   @IsString()
   @MaxLength(2000)
   remarks?: string | null;
+
+  @IsOptional()
+  @IsEnum(VendorDcQcMode)
+  qcMode?: VendorDcQcMode | null;
+
+  @IsOptional()
+  @IsBoolean()
+  isFinal?: boolean | null;
+
+  @IsOptional()
+  @IsUUID()
+  reworkRef?: string | null;
+
+  @IsOptional()
+  @IsUUID()
+  parentReworkRef?: string | null;
+}
+
+export interface RmVerdictRecordResponse {
+  passedQty: number;
+  rejectedQty: number;
+  remarks: string | null;
+  recordedAt: string;
+}
+
+export interface ReworkCycleResponse {
+  reworkRef: string;
+  parentReworkRef: string | null;
+  rmReworkItemId: string;
+  status: string;
+  quantity: number;
+  reworkDcId: string | null;
+  reworkDcNumber: string | null;
+  reworkVendorId: string | null;
+  reworkVendorName: string | null;
+  dispatchedAt: string | null;
+  totalReturnedQty: number;
+  qcPendingQty: number;
+  qcPassedQty: number;
+  qcRejectedQty: number;
 }
 
 export interface QcVerdictResponse {
@@ -124,6 +171,10 @@ export interface VendorDcRequestResponse {
   createdAt: string;
   dcRaisedAt: string | null;
   cancelledAt: string | null;
+  qcMode?: VendorDcQcMode | null;
+  dcLineClosed?: boolean | null;
+  rmVerdictRecord?: RmVerdictRecordResponse | null;
+  reworkCycles?: ReworkCycleResponse[] | null;
 }
 
 @Injectable()
@@ -152,6 +203,9 @@ export class IntegrationVendorRequestService {
     const normalizedQty = Number(dto.quantity);
     const normalizedNotes = dto.notes?.trim() || null;
 
+    const v2Enabled = process.env.VENDOR_DC_V2_ENABLED === 'true';
+    const normalizedQcMode = v2Enabled ? (dto.qcMode ?? null) : null;
+
     if (!normalizedScNumber || !normalizedProductName || !normalizedOperationName) {
       throw new BadRequestException(
         'scNumber, productName, and operationName must not be blank',
@@ -169,6 +223,7 @@ export class IntegrationVendorRequestService {
         operationName: normalizedOperationName,
         quantity: normalizedQty,
         verificationMode: dto.verificationMode,
+        qcMode: v2Enabled ? normalizedQcMode : undefined,
       });
       return this.toResponse(existing);
     }
@@ -200,6 +255,7 @@ export class IntegrationVendorRequestService {
         requestId: dto.requestId,
         status: VendorDcRequestStatus.PENDING,
         verificationMode: dto.verificationMode,
+        ...(v2Enabled && normalizedQcMode ? { qcMode: normalizedQcMode } : {}),
         vendorId: dto.vendorId,
         rmScId: normalizedRmScId,
         scNumber: normalizedScNumber,
@@ -223,6 +279,7 @@ export class IntegrationVendorRequestService {
             operationName: normalizedOperationName,
             quantity: normalizedQty,
             verificationMode: dto.verificationMode,
+            qcMode: v2Enabled ? normalizedQcMode : undefined,
           });
           return this.toResponse(raced);
         }
@@ -354,11 +411,31 @@ export class IntegrationVendorRequestService {
         return response;
       }
 
-      if (request.verificationMode === VendorDcVerificationMode.DUAL) {
-        throw new ConflictException({
-          code: 'DUAL_MODE_REJECTS_VERDICT',
-          message: `Request ${requestId} is DUAL mode and rejects production QC verdicts`,
-        });
+      const v2Enabled = process.env.VENDOR_DC_V2_ENABLED === 'true';
+      const hasV2QcMode = Boolean(v2Enabled && request.qcMode);
+
+      if (hasV2QcMode) {
+        // qcMode overrides verificationMode and is not blocked by INTEGRATION_QC_VERDICT_ENABLED
+        if (request.qcMode === VendorDcQcMode.RM) {
+          throw new ConflictException({
+            code: 'RM_MODE_REJECTS_VERDICT',
+            message: `Request ${requestId} is RM mode and rejects production QC verdicts`,
+          });
+        }
+      } else {
+        // Legacy request (qcMode absent) or flag off: preserve exact legacy behavior
+        if (process.env.INTEGRATION_QC_VERDICT_ENABLED !== 'true') {
+          throw new NotFoundException({
+            code: 'FEATURE_DISABLED',
+            message: 'Vendor DC QC verdict integration is disabled',
+          });
+        }
+        if (request.verificationMode === VendorDcVerificationMode.DUAL) {
+          throw new ConflictException({
+            code: 'DUAL_MODE_REJECTS_VERDICT',
+            message: `Request ${requestId} is DUAL mode and rejects production QC verdicts`,
+          });
+        }
       }
 
       if (
@@ -416,7 +493,11 @@ export class IntegrationVendorRequestService {
           ],
         },
         null,
-        { source: 'integration' },
+        {
+          source: 'integration',
+          reworkRef: hasV2QcMode ? (dto.reworkRef ?? null) : null,
+          parentReworkRef: hasV2QcMode ? (dto.parentReworkRef ?? null) : null,
+        },
       );
 
       const updatedItem = inspectResult.challan.items.find(
@@ -443,6 +524,14 @@ export class IntegrationVendorRequestService {
         resultQcPassedQty: snapshotPassed,
         resultQcRejectedQty: snapshotRejected,
         resultDcStatus: snapshotStatus,
+        ...(hasV2QcMode
+          ? {
+              qcMode: dto.qcMode ?? request.qcMode ?? null,
+              isFinal: dto.isFinal ?? null,
+              reworkRef: dto.reworkRef ?? null,
+              parentReworkRef: dto.parentReworkRef ?? null,
+            }
+          : {}),
       });
       await verdictRepo.save(verdictEntity);
 
@@ -548,12 +637,15 @@ export class IntegrationVendorRequestService {
       operationName: string;
       quantity: number;
       verificationMode: VendorDcVerificationMode;
+      qcMode?: VendorDcQcMode | null;
     },
   ): void {
     const qtyMatch = Math.abs(Number(existing.quantity) - incoming.quantity) < 0.0001;
     const scMatch =
       existing.rmScId === incoming.rmScId ||
       (existing.status === VendorDcRequestStatus.DC_RAISED && incoming.rmScId === null);
+    const qcModeMatch =
+      incoming.qcMode === undefined || (existing.qcMode ?? null) === (incoming.qcMode ?? null);
     const same =
       existing.vendorId === incoming.vendorId &&
       scMatch &&
@@ -562,7 +654,8 @@ export class IntegrationVendorRequestService {
       existing.productName.trim() === incoming.productName &&
       existing.operationName.trim() === incoming.operationName &&
       qtyMatch &&
-      existing.verificationMode === incoming.verificationMode;
+      existing.verificationMode === incoming.verificationMode &&
+      qcModeMatch;
 
     if (!same) {
       throw new ConflictException({
@@ -572,7 +665,7 @@ export class IntegrationVendorRequestService {
     }
   }
 
-  private toResponse(r: VendorDcRequest): VendorDcRequestResponse {
+  private async toResponse(r: VendorDcRequest): Promise<VendorDcRequestResponse> {
     const hasDcItem = Boolean(r.dc && r.dcItem);
     const qcPendingQty = hasDcItem
       ? this.roundQty(Number(r.dcItem!.qcPendingQty ?? 0))
@@ -590,7 +683,7 @@ export class IntegrationVendorRequestService {
       ? this.roundQty(Number(r.dcItem!.actualReceivedQty ?? 0))
       : null;
 
-    return {
+    const base: VendorDcRequestResponse = {
       requestId: r.requestId,
       status: r.status,
       verificationMode: r.verificationMode,
@@ -615,6 +708,104 @@ export class IntegrationVendorRequestService {
       createdAt: r.createdAt.toISOString(),
       dcRaisedAt: r.dcRaisedAt ? r.dcRaisedAt.toISOString() : null,
       cancelledAt: r.cancelledAt ? r.cancelledAt.toISOString() : null,
+    };
+
+    if (process.env.VENDOR_DC_V2_ENABLED !== 'true') {
+      return base;
+    }
+
+    // Build rmVerdictRecord (BOTH mode record-only display)
+    const rmVerdictRecord: RmVerdictRecordResponse | null = r.rmVerdictRecordedAt
+      ? {
+          passedQty: this.roundQty(Number(r.rmVerdictPassedQty ?? 0)),
+          rejectedQty: this.roundQty(Number(r.rmVerdictRejectedQty ?? 0)),
+          remarks: r.rmVerdictRemarks ?? null,
+          recordedAt: r.rmVerdictRecordedAt.toISOString(),
+        }
+      : null;
+
+    // Build reworkCycles[] from dc_rework_items linked to this request
+    const reworkItems = await this.dataSource.getRepository(DcReworkItem).find({
+      where: { requestId: r.requestId },
+      relations: {
+        reworkDc: {
+          vendor: true,
+          items: true,
+        },
+      },
+      order: { createdAt: 'ASC' },
+    });
+
+    const reworkCycles: ReworkCycleResponse[] = reworkItems
+      .filter((rw) => Boolean(rw.reworkRef))
+      .map((rw) => {
+        const isDistinctReworkDc = Boolean(rw.reworkDc && rw.reworkDcId && rw.reworkDcId !== rw.sourceDcId);
+        const rwItems = isDistinctReworkDc ? (rw.reworkDc?.items ?? []) : [];
+        const rwPending = this.roundQty(
+          rwItems.reduce((sum, it) => sum + Number(it.qcPendingQty ?? 0), 0),
+        );
+        const rwPassed = this.roundQty(
+          rwItems.reduce((sum, it) => sum + Number(it.qcPassedQty ?? 0), 0),
+        );
+        const rwRejected = this.roundQty(
+          rwItems.reduce((sum, it) => sum + Number(it.qcRejectedQty ?? 0), 0),
+        );
+        const rwTotalReturned = this.roundQty(rwPending + rwPassed + rwRejected);
+        const cycleQty = this.roundQty(Number(rw.rejectedQty ?? 0));
+
+        let cycleStatus: string = rw.reworkStatus;
+        if (rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED && isDistinctReworkDc) {
+          if (rwPending > 0.0001) {
+            cycleStatus = 'QC_PENDING';
+          } else if (rwPassed + rwRejected >= cycleQty - 0.0001) {
+            cycleStatus = rwRejected > 0.0001 ? 'FAILED_REWORK' : 'PASSED';
+          } else if (rwTotalReturned > 0.0001) {
+            cycleStatus = 'PARTIALLY_RETURNED';
+          }
+        }
+
+        return {
+          reworkRef: rw.reworkRef!,
+          parentReworkRef: rw.parentReworkRef ?? null,
+          rmReworkItemId: rw.id,
+          status: cycleStatus,
+          quantity: cycleQty,
+          reworkDcId: rw.reworkDcId ?? null,
+          reworkDcNumber: rw.reworkDcNumber ?? rw.reworkDc?.challanNumber ?? null,
+          reworkVendorId: rw.reworkDc?.vendorId ?? (rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED ? rw.originalVendorId : null),
+          reworkVendorName: rw.reworkDc?.vendor?.name ?? (rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED ? rw.originalVendorName : null),
+          dispatchedAt: rw.reworkDc?.dispatchDate
+            ? new Date(rw.reworkDc.dispatchDate).toISOString()
+            : rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED
+              ? rw.updatedAt.toISOString()
+              : null,
+          totalReturnedQty: rwTotalReturned,
+          qcPendingQty: rwPending,
+          qcPassedQty: rwPassed,
+          qcRejectedQty: rwRejected,
+        };
+      });
+
+    // Compute dcLineClosed:
+    // For V2 requests (qcMode set), failed qty closes on the original DC line ONLY after its rework DC is raised.
+    let dcLineClosed: boolean | null = null;
+    if (r.qcMode && hasDcItem) {
+      const targetQty = Number(r.quantity);
+      const accountedQty = (qcPassedQty ?? 0) + (qcRejectedQty ?? 0);
+      const allAccounted =
+        (qcPendingQty ?? 0) <= 0.0001 && accountedQty >= targetQty - 0.0001;
+      const allReworksRaised = reworkItems.every(
+        (rw) => rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED && Boolean(rw.reworkDcNumber),
+      );
+      dcLineClosed = allAccounted && allReworksRaised;
+    }
+
+    return {
+      ...base,
+      qcMode: r.qcMode ?? null,
+      dcLineClosed,
+      rmVerdictRecord,
+      reworkCycles,
     };
   }
 }

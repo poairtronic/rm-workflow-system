@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   NotFoundException,
@@ -28,15 +29,19 @@ export class VendorDcRequestUiController {
   ) {}
 
   @Get('status')
-  getStatus(): { enabled: boolean } {
+  getStatus(): { enabled: boolean; vendorDcV2Enabled: boolean } {
     return {
       enabled: process.env.INTEGRATION_VENDOR_REQUEST_ENABLED === 'true',
+      vendorDcV2Enabled: process.env.VENDOR_DC_V2_ENABLED === 'true',
     };
   }
 
   @Get()
   @Roles(UserRole.STORES, UserRole.ADMIN)
-  async list(@Query('status') status?: string) {
+  async list(
+    @Query('status') status?: string,
+    @Query('vendorId') vendorId?: string,
+  ) {
     this.assertEnabled();
     const filterStatus = status?.trim().toUpperCase();
     const where: any = {};
@@ -48,6 +53,16 @@ export class VendorDcRequestUiController {
       )
     ) {
       where.status = filterStatus;
+    }
+
+    const trimmedVendorId = vendorId?.trim();
+    if (trimmedVendorId) {
+      const uuidRegex =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      if (!uuidRegex.test(trimmedVendorId)) {
+        throw new BadRequestException('Invalid vendorId UUID');
+      }
+      where.vendorId = trimmedVendorId;
     }
 
     const rows = await this.requestRepo.find({
@@ -66,6 +81,7 @@ export class VendorDcRequestUiController {
       requestId: r.requestId,
       status: r.status,
       verificationMode: r.verificationMode,
+      qcMode: process.env.VENDOR_DC_V2_ENABLED === 'true' ? (r.qcMode ?? null) : null,
       vendorId: r.vendorId,
       vendorName: r.vendor?.name ?? '',
       rmScId: r.rmScId ?? null,

@@ -7,7 +7,10 @@ import {
 @Injectable()
 export class IntegrationQcVerdictEnabledGuard implements CanActivate {
   canActivate(): boolean {
-    if (process.env.INTEGRATION_QC_VERDICT_ENABLED !== 'true') {
+    if (
+      process.env.VENDOR_DC_V2_ENABLED !== 'true' &&
+      process.env.INTEGRATION_QC_VERDICT_ENABLED !== 'true'
+    ) {
       throw new NotFoundException({
         code: 'FEATURE_DISABLED',
         message: 'Vendor DC QC verdict integration is disabled',

@@ -1,4 +1,4 @@
-import { IsUUID, IsNumber, Min, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsUUID, IsNumber, Min, IsOptional, IsString, MaxLength, IsBoolean } from 'class-validator';
 
 export class DeliveryChallanItemDto {
   @IsOptional()
@@ -72,4 +72,8 @@ export class DeliveryChallanItemDto {
   @IsOptional()
   @IsUUID()
   requestId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  useScAssembly?: boolean;
 }

@@ -85,13 +85,29 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
   });
 
   // Calculate live totals across all inspected items
+  const isItemProductionOnly = (item: DeliveryChallanDto['items'][number]) =>
+    item.qcMode === 'PRODUCTION';
+  const isItemBothRecordOnly = (item: DeliveryChallanDto['items'][number]) =>
+    item.qcMode === 'BOTH';
+
   const summary = useMemo(() => {
     if (!dc || !dc.items)
-      return { totalPending: 0, totalPassed: 0, totalRejected: 0, totalStillAtVendor: 0, isValid: true };
+      return {
+        totalPending: 0,
+        totalSubmittablePending: 0,
+        totalPassed: 0,
+        totalRejected: 0,
+        totalStillAtVendor: 0,
+        hasRecordOnlyOnly: false,
+        isValid: true,
+      };
     let totalPending = 0;
+    let totalSubmittablePending = 0;
     let totalPassed = 0;
     let totalRejected = 0;
     let totalStillAtVendor = 0;
+    let hasMutatingLine = false;
+    let hasRecordOnlyLine = false;
     let isValid = true;
 
     for (const item of dc.items) {
@@ -105,6 +121,19 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
       totalPending += pendingQc;
       totalStillAtVendor += stillAtVendor;
 
+      if (isItemProductionOnly(item)) {
+        continue;
+      }
+
+      if (pendingQc > 0) {
+        totalSubmittablePending += pendingQc;
+        if (isItemBothRecordOnly(item)) {
+          hasRecordOnlyLine = true;
+        } else {
+          hasMutatingLine = true;
+        }
+      }
+
       const state = qcItems[item.id];
       if (state) {
         const p = Number(state.passedQty || 0);
@@ -117,7 +146,15 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
       }
     }
 
-    return { totalPending, totalPassed, totalRejected, totalStillAtVendor, isValid };
+    return {
+      totalPending,
+      totalSubmittablePending,
+      totalPassed,
+      totalRejected,
+      totalStillAtVendor,
+      hasRecordOnlyOnly: hasRecordOnlyLine && !hasMutatingLine,
+      isValid,
+    };
   }, [dc, qcItems]);
 
   if (!isOpen || !dc) return null;
@@ -131,11 +168,12 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
 
     const itemsToSubmit = Object.values(qcItems).filter((state) => {
       const item = dc.items.find((i) => i.id === state.itemId);
-      return Number(item?.qcPendingQty || 0) > 0;
+      if (!item || isItemProductionOnly(item)) return false;
+      return Number(item.qcPendingQty || 0) > 0;
     });
 
     if (itemsToSubmit.length === 0) {
-      toast.error('No items currently pending QC inspection.');
+      toast.error('No items eligible for RM QC inspection.');
       return;
     }
 
@@ -241,9 +279,11 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
               qcRemarks: '',
             };
 
+            const productionOnly = isItemProductionOnly(item);
+            const bothRecordOnly = isItemBothRecordOnly(item);
             const itemSum = Number(state.passedQty || 0) + Number(state.rejectedQty || 0);
-            const isItemExceeded = itemSum > pendingQc + 0.0001;
-            const isItemZero = pendingQc > 0 && itemSum <= 0;
+            const isItemExceeded = !productionOnly && itemSum > pendingQc + 0.0001;
+            const isItemZero = !productionOnly && pendingQc > 0 && itemSum <= 0;
 
             return (
               <div
@@ -270,6 +310,16 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
                       {item.sc?.scNumber && (
                         <span className="text-[10px] bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded font-mono font-medium border border-blue-200">
                           {item.sc.scNumber}
+                        </span>
+                      )}
+                      {productionOnly && (
+                        <span className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded font-semibold border border-indigo-200">
+                          Return only — QC in Production
+                        </span>
+                      )}
+                      {bothRecordOnly && (
+                        <span className="text-[10px] bg-amber-50 text-amber-800 px-2 py-0.5 rounded font-semibold border border-amber-200">
+                          Record only — Production verdict is final
                         </span>
                       )}
                     </div>
@@ -301,6 +351,10 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
                 {pendingQc <= 0 ? (
                   <div className="p-3 bg-slate-50 rounded-lg text-xs text-slate-500 italic text-center">
                     No units currently pending QC inspection for this item.
+                  </div>
+                ) : productionOnly ? (
+                  <div className="p-3 bg-indigo-50/60 border border-indigo-200 rounded-lg text-xs text-indigo-800 text-center">
+                    This line is in <strong>PRODUCTION</strong> QC mode. RM handles return only; QC verdict is submitted from Production.
                   </div>
                 ) : (
                   <div className="space-y-4">
@@ -495,11 +549,17 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
             <button
               type="submit"
               form="qc-form"
-              disabled={!summary.isValid || inspectMutation.isPending || summary.totalPending === 0}
+              disabled={!summary.isValid || inspectMutation.isPending || summary.totalSubmittablePending === 0}
               className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-primary rounded-lg hover:bg-primary-secondary transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {inspectMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PackageCheck className="w-3.5 h-3.5" />}
-              <span>{inspectMutation.isPending ? 'Verifying...' : 'Commit QC Verification & Split'}</span>
+              <span>
+                {inspectMutation.isPending
+                  ? 'Verifying...'
+                  : summary.hasRecordOnlyOnly
+                    ? 'Save RM QC Record'
+                    : 'Commit QC Verification & Split'}
+              </span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>

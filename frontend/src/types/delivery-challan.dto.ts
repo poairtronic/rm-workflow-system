@@ -46,6 +46,7 @@ export interface DcReworkItemDto {
   id: string;
   sourceDcId: string;
   sourceDcNumber: string;
+  sourceDcItemId?: string | null;
   dcType: string;
   scId?: string | null;
   scNumber?: string | null;
@@ -93,6 +94,9 @@ export interface DeliveryChallanLineItemDto extends CreateDeliveryChallanItemDto
   poPartLabel?: string | null;
   isExtraItem?: boolean;
   mercItemId?: string | null;
+  requestId?: string | null;
+  qcMode?: 'RM' | 'BOTH' | 'PRODUCTION' | null;
+  verificationMode?: 'SINGLE' | 'DUAL' | null;
 }
 
 export interface DeliveryChallanDto {

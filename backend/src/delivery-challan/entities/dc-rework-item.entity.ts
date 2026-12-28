@@ -26,6 +26,9 @@ export enum ReworkItemStatus {
 @Index('IDX_dc_rework_items_sc_id', ['scId'])
 @Index('IDX_dc_rework_items_status', ['reworkStatus'])
 @Index('IDX_dc_rework_items_vendor', ['originalVendorId'])
+@Index('IDX_dc_rework_items_source_dc_item_id', ['sourceDcItemId'])
+@Index('IDX_dc_rework_items_request_id', ['requestId'], { where: '"request_id" IS NOT NULL' })
+@Index('IDX_dc_rework_items_rework_ref', ['reworkRef'], { unique: true, where: '"rework_ref" IS NOT NULL' })
 export class DcReworkItem {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -39,6 +42,18 @@ export class DcReworkItem {
 
   @Column({ name: 'source_dc_number', type: 'varchar', length: 50 })
   sourceDcNumber: string;
+
+  @Column({ name: 'source_dc_item_id', type: 'uuid', nullable: true })
+  sourceDcItemId?: string | null;
+
+  @Column({ name: 'request_id', type: 'uuid', nullable: true })
+  requestId?: string | null;
+
+  @Column({ name: 'rework_ref', type: 'uuid', nullable: true })
+  reworkRef?: string | null;
+
+  @Column({ name: 'parent_rework_ref', type: 'uuid', nullable: true })
+  parentReworkRef?: string | null;
 
   @Column({ name: 'dc_type', type: 'varchar', length: 40 })
   dcType: string;
