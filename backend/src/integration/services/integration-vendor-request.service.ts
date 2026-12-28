@@ -786,18 +786,13 @@ export class IntegrationVendorRequestService {
         };
       });
 
-    // Compute dcLineClosed:
-    // For V2 requests (qcMode set), failed qty closes on the original DC line ONLY after its rework DC is raised.
+    // Compute dcLineClosed matching RM's normal close rule (all quantities accounted,
+    // even if a failed quantity is waiting in the rework queue).
     let dcLineClosed: boolean | null = null;
     if (r.qcMode && hasDcItem) {
       const targetQty = Number(r.quantity);
       const accountedQty = (qcPassedQty ?? 0) + (qcRejectedQty ?? 0);
-      const allAccounted =
-        (qcPendingQty ?? 0) <= 0.0001 && accountedQty >= targetQty - 0.0001;
-      const allReworksRaised = reworkItems.every(
-        (rw) => rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED && Boolean(rw.reworkDcNumber),
-      );
-      dcLineClosed = allAccounted && allReworksRaised;
+      dcLineClosed = (qcPendingQty ?? 0) <= 0.0001 && accountedQty >= targetQty - 0.0001;
     }
 
     return {

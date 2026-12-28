@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { deliveryChallanApi } from '../../services/api';
+import { getDcQcActionState, isBothQcMode, isProductionQcMode } from '../../utils/vendorDcQcMode';
 import type { DeliveryChallanDto } from '../../types/delivery-challan.dto';
 import { ReworkQueueTable } from './ReworkQueueTable';
 
@@ -672,6 +673,16 @@ export function ActiveCustodyBoard({
                                       {item.sc.scNumber}
                                     </span>
                                   )}
+                                  {isProductionQcMode(item.qcMode) && (
+                                    <span className="text-[10px] bg-indigo-50 text-indigo-700 px-1.5 py-0.2 rounded border border-indigo-200 font-semibold shrink-0">
+                                      Do QC in Production
+                                    </span>
+                                  )}
+                                  {isBothQcMode(item.qcMode) && (
+                                    <span className="text-[10px] bg-amber-50 text-amber-800 px-1.5 py-0.2 rounded border border-amber-200 font-semibold shrink-0">
+                                      BOTH (RM record only)
+                                    </span>
+                                  )}
                                 </div>
                                 {hasActivity && (
                                   <div className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-500 pl-1">
@@ -745,36 +756,56 @@ export function ActiveCustodyBoard({
                           <span>Print</span>
                         </button>
 
-                        {stats.totalQcPending > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onInspectQc ? onInspectQc(dc) : onSelect(dc)
-                            }
-                            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-purple-600 text-white text-xs font-semibold rounded-md hover:bg-purple-700 transition-colors shadow-sm ring-1 ring-purple-700 cursor-pointer"
-                          >
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            Inspect QC
-                          </button>
-                        ) : isClosed ? (
-                          <button
-                            type="button"
-                            onClick={() => onSelect(dc)}
-                            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium rounded-md hover:bg-slate-200 hover:text-slate-900 transition-colors shadow-sm cursor-pointer"
-                          >
-                            <Eye className="w-3 h-3 text-slate-500" />
-                            View DC
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onSelect(dc)}
-                            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-white border border-slate-200 text-slate-700 text-xs font-medium rounded-md hover:bg-slate-50 hover:text-primary transition-colors focus:outline-none focus:ring-2 focus:ring-slate-200 shadow-sm cursor-pointer"
-                          >
-                            Process Return
-                            <ArrowRight className="w-3 h-3" />
-                          </button>
-                        )}
+                        {(() => {
+                          const qcAction = getDcQcActionState(dc.items);
+                          if (qcAction === 'DO_QC_IN_PRODUCTION') {
+                            return (
+                              <span
+                                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold rounded-md"
+                                title="All pending-QC lines on this DC are managed by Production QC"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                                Do QC in Production
+                              </span>
+                            );
+                          }
+                          if (qcAction === 'INSPECT_QC') {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onInspectQc ? onInspectQc(dc) : onSelect(dc)
+                                }
+                                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-purple-600 text-white text-xs font-semibold rounded-md hover:bg-purple-700 transition-colors shadow-sm ring-1 ring-purple-700 cursor-pointer"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                                Inspect QC
+                              </button>
+                            );
+                          }
+                          if (isClosed) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => onSelect(dc)}
+                                className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium rounded-md hover:bg-slate-200 hover:text-slate-900 transition-colors shadow-sm cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3 text-slate-500" />
+                                View DC
+                              </button>
+                            );
+                          }
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => onSelect(dc)}
+                              className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-white border border-slate-200 text-slate-700 text-xs font-medium rounded-md hover:bg-slate-50 hover:text-primary transition-colors focus:outline-none focus:ring-2 focus:ring-slate-200 shadow-sm cursor-pointer"
+                            >
+                              Process Return
+                              <ArrowRight className="w-3 h-3" />
+                            </button>
+                          );
+                        })()}
 
                         {onDeleteDc && !isClosed && (
                           <button

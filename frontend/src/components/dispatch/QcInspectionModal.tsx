@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { deliveryChallanApi } from '../../services/api';
 import { masterDataService } from '../../services/masterDataService';
+import { isBothQcMode, isProductionQcMode } from '../../utils/vendorDcQcMode';
 import type { DeliveryChallanDto } from '../../types/delivery-challan.dto';
 import type { QcInspectDcDto } from '../../types/dc-return.dto';
 
@@ -86,9 +87,9 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
 
   // Calculate live totals across all inspected items
   const isItemProductionOnly = (item: DeliveryChallanDto['items'][number]) =>
-    item.qcMode === 'PRODUCTION';
+    isProductionQcMode(item.qcMode);
   const isItemBothRecordOnly = (item: DeliveryChallanDto['items'][number]) =>
-    item.qcMode === 'BOTH';
+    isBothQcMode(item.qcMode);
 
   const summary = useMemo(() => {
     if (!dc || !dc.items)
@@ -314,7 +315,7 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
                       )}
                       {productionOnly && (
                         <span className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded font-semibold border border-indigo-200">
-                          Return only — QC in Production
+                          Do QC in Production
                         </span>
                       )}
                       {bothRecordOnly && (

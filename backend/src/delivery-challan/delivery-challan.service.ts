@@ -3146,10 +3146,6 @@ export class DeliveryChallanService {
       return { challan, notificationEvent: 'DC_PARTIALLY_RETURNED' };
     }
 
-    const dcReworkItems = v2Enabled
-      ? await reworkRepo.find({ where: { sourceDcId: challan.id } })
-      : [];
-
     const isType1 = challan.type === DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD;
     const allFullyAccounted = updatedItems.every(i => {
       const target = !isType1
@@ -3157,25 +3153,7 @@ export class DeliveryChallanService {
         : Number(i.quantityDispatched);
       const accounted = Number(i.qcPassedQty || 0) + Number(i.qcRejectedQty || 0);
       const inQc = Number(i.qcPendingQty || 0);
-      if (accounted < target - 0.0001 || inQc > 0.0001) {
-        return false;
-      }
-      if (v2Enabled && i.requestId) {
-        const req = requestByRequestId.get(i.requestId);
-        if (req?.qcMode) {
-          // A failed qty closes on the original DC ONLY after its rework DC is raised
-          const lineReworks = dcReworkItems.filter(
-            (rw) => rw.sourceDcItemId === i.id || (!rw.sourceDcItemId && rw.requestId === i.requestId),
-          );
-          const allReworksRaised = lineReworks.every(
-            (rw) => rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED && Boolean(rw.reworkDcNumber),
-          );
-          if (!allReworksRaised) {
-            return false;
-          }
-        }
-      }
-      return true;
+      return accounted >= target - 0.0001 && inQc <= 0.0001;
     });
 
     if (allFullyAccounted) {
@@ -3474,40 +3452,6 @@ export class DeliveryChallanService {
       item.reworkDcId = savedDc.id;
       item.reworkDcNumber = savedDc.challanNumber;
       const updatedReworkItem = await queryRunner.manager.save(item);
-
-      // In V2, when a distinct rework DC is raised for failed qty on the original DC,
-      // close the original DC if every line is now fully accounted and all rework DCs are raised.
-      if (this.isVendorDcV2Enabled() && !isSameVendor && item.sourceDcId) {
-        const origDc = await queryRunner.manager.findOne(DeliveryChallan, {
-          where: { id: item.sourceDcId },
-        });
-        if (origDc && origDc.status !== DeliveryChallanStatus.CLOSED) {
-          const origItems = await queryRunner.manager.find(DeliveryChallanItem, {
-            where: { challanId: origDc.id },
-          });
-          const origReworks = await queryRunner.manager.find(DcReworkItem, {
-            where: { sourceDcId: origDc.id },
-          });
-          const isOrigType1 = origDc.type === DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD;
-          const allOrigItemsClosed =
-            origItems.length > 0 &&
-            origItems.every((i) => {
-              const target = !isOrigType1
-                ? Number(i.expectedReturnQty ?? i.expectedOutputQuantity ?? i.quantityDispatched)
-                : Number(i.quantityDispatched);
-              const accounted = Number(i.qcPassedQty || 0) + Number(i.qcRejectedQty || 0);
-              const inQc = Number(i.qcPendingQty || 0);
-              return accounted >= target - 0.0001 && inQc <= 0.0001;
-            });
-          const allOrigReworksRaised = origReworks.every(
-            (rw) => rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED && Boolean(rw.reworkDcNumber),
-          );
-          if (allOrigItemsClosed && allOrigReworksRaised) {
-            origDc.status = DeliveryChallanStatus.CLOSED;
-            await queryRunner.manager.save(origDc);
-          }
-        }
-      }
 
       await queryRunner.commitTransaction();
 

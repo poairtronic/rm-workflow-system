@@ -8,6 +8,7 @@ import { DispatchPayloadGrid } from './DispatchPayloadGrid';
 import { SearchSelect } from '../ui/SearchSelect';
 import { VendorSlaSelector } from '../dc/VendorSlaSelector';
 import { DcLockModal } from '../dc/DcLockModal';
+import { getQcModeLabel, isProductionQcMode } from '../../utils/vendorDcQcMode';
 import type { ProductLockConflict } from '../../types/delivery-challan.dto';
 
 interface PendingVendorDcRequest {
@@ -821,6 +822,11 @@ export function Type1DispatchWizard() {
                             <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
                               {req.qcMode || req.verificationMode}
                             </span>
+                            {isProductionQcMode(req.qcMode) && (
+                              <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                                {getQcModeLabel(req.qcMode, req.verificationMode)}
+                              </span>
+                            )}
                             {!req.rmScId && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
                                 Pick RM SC required
@@ -895,6 +901,11 @@ export function Type1DispatchWizard() {
                                 <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
                                   {req.qcMode || req.verificationMode}
                                 </span>
+                                {isProductionQcMode(req.qcMode) && (
+                                  <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                                    {getQcModeLabel(req.qcMode, req.verificationMode)}
+                                  </span>
+                                )}
                               </div>
                               <button
                                 type="button"

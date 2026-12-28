@@ -2,6 +2,7 @@ import { useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 import { FileDigit, AlertTriangle, CheckCircle2, Info, Trash2 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { api, unwrapList } from '../../services/api';
+import { isBothQcMode, isProductionQcMode } from '../../utils/vendorDcQcMode';
 import { masterDataService } from '../../services/masterDataService';
 
 export function ReconciliationGrid({
@@ -157,6 +158,16 @@ export function ReconciliationGrid({
                       <p className="font-semibold text-slate-900 text-xs truncate max-w-[200px]">
                         {originalItem?.poPartLabel || originalItem?.partNumber || dispProduct?.code || originalItem?.product?.code || originalItem?.productId}
                       </p>
+                      {isProductionQcMode(originalItem?.qcMode) && (
+                        <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                          Do QC in Production
+                        </span>
+                      )}
+                      {isBothQcMode(originalItem?.qcMode) && (
+                        <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
+                          BOTH (RM record only)
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-500 pl-0.5 truncate max-w-[220px]">
                       {originalItem?.poPartLabel || originalItem?.partName || dispProduct?.name || originalItem?.product?.name || 'Dispatched Item'}
