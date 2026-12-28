@@ -128,6 +128,18 @@ export class DcReworkItem {
   @Column({ name: 'rework_dc_number', type: 'varchar', length: 50, nullable: true })
   reworkDcNumber?: string | null;
 
+  @Column({ name: 'cycle_returned_qty', type: 'numeric', precision: 12, scale: 3, default: 0 })
+  cycleReturnedQty: number;
+
+  @Column({ name: 'cycle_qc_pending_qty', type: 'numeric', precision: 12, scale: 3, default: 0 })
+  cycleQcPendingQty: number;
+
+  @Column({ name: 'cycle_qc_passed_qty', type: 'numeric', precision: 12, scale: 3, default: 0 })
+  cycleQcPassedQty: number;
+
+  @Column({ name: 'cycle_qc_rejected_qty', type: 'numeric', precision: 12, scale: 3, default: 0 })
+  cycleQcRejectedQty: number;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

@@ -210,11 +210,23 @@ export function Type1DispatchWizard() {
   // Selected Production requests (keyed by requestId)
   const [selectedRequests, setSelectedRequests] = useState<Record<string, SelectedRequestState>>({});
 
-  // Manual line duplicate warning modal
+  // Manual line duplicate / link suggestion modal (D4)
   const [manualDupWarning, setManualDupWarning] = useState<{
-    matches: Array<{ manualLabel: string; req: PendingVendorDcRequest }>;
+    groups: Array<{
+      manualItemIdx: number;
+      manualLabel: string;
+      hasGradeTag: boolean;
+      candidates: Array<{
+        req: PendingVendorDcRequest;
+        vendorMatch: boolean;
+        qtyMatch: boolean;
+        exactProductMatch: boolean;
+        eligible: boolean;
+      }>;
+    }>;
     payload: any;
   } | null>(null);
+  const [modalLinkChoices, setModalLinkChoices] = useState<Record<number, string>>({});
 
   // Product-level Lock Modal state
   const [lockConflicts, setLockConflicts] = useState<ProductLockConflict[]>([]);
@@ -233,6 +245,18 @@ export function Type1DispatchWizard() {
   });
   const vendorRequestsEnabled =
     vrFlagStatus?.enabled === true && vrFlagStatus?.vendorDcV2Enabled === true;
+
+  const { data: allPendingRequests = [] } = useQuery<PendingVendorDcRequest[]>({
+    queryKey: ['vendor-dc-requests', 'PENDING', 'ALL_VENDORS'],
+    queryFn: async () =>
+      unwrapList(
+        await api.get<PendingVendorDcRequest[]>(
+          '/api/vendor-dc-requests?status=PENDING',
+        ),
+      ),
+    enabled: vendorRequestsEnabled,
+    staleTime: 10000,
+  });
 
   const { data: pendingRequests = [], isLoading: pendingLoading } = useQuery<PendingVendorDcRequest[]>({
     queryKey: ['vendor-dc-requests', 'PENDING', vendorId],
@@ -577,37 +601,110 @@ export function Type1DispatchWizard() {
       items: [...linkedItems, ...manualItems],
     };
 
-    // Warn & confirm if any manual line matches a pending Production request (same SC & product)
-    if (vendorRequestsEnabled && pendingRequests.length > 0 && manualItems.length > 0) {
-      const dupMatches: Array<{ manualLabel: string; req: PendingVendorDcRequest }> = [];
-      for (const mItem of manualItems) {
+    // D4: Suggest pending requests matching any manual line (same SC + fuzzy product, HM/LM excluded).
+    // Never auto-select or auto-link; "Link & Submit DC" allowed only when vendor AND qty match.
+    const suggestionPool = allPendingRequests.filter(
+      (req) => !selectedRequests[req.requestId],
+    );
+    if (vendorRequestsEnabled && suggestionPool.length > 0 && manualItems.length > 0) {
+      const extractGrade = (s?: string | null): 'HM' | 'LM' | null => {
+        const up = (s || '').toUpperCase();
+        const hasHm = /\bHM\b/.test(up);
+        const hasLm = /\bLM\b/.test(up);
+        if (hasHm && !hasLm) return 'HM';
+        if (hasLm && !hasHm) return 'LM';
+        return null;
+      };
+      const isFuzzyProdMatch = (a?: string | null, b?: string | null): boolean => {
+        const na = normIgnoreCaseSpaces(a);
+        const nb = normIgnoreCaseSpaces(b);
+        if (!na || !nb) return false;
+        const ga = extractGrade(na);
+        const gb = extractGrade(nb);
+        if ((ga === 'HM' && gb === 'LM') || (ga === 'LM' && gb === 'HM')) {
+          return false;
+        }
+        if (na === nb) return true;
+        if (na.includes(nb) || nb.includes(na)) return true;
+        const tokA = na.split(/[^A-Z0-9.]+/).filter((t) => t.length >= 2);
+        const tokB = nb.split(/[^A-Z0-9.]+/).filter((t) => t.length >= 2);
+        if (tokA.length === 0 || tokB.length === 0) return false;
+        const [shorter, longer] = tokA.length <= tokB.length ? [tokA, new Set(tokB)] : [tokB, new Set(tokA)];
+        return shorter.every((t) => longer.has(t));
+      };
+
+      const groups: Array<{
+        manualItemIdx: number;
+        manualLabel: string;
+        hasGradeTag: boolean;
+        candidates: Array<{
+          req: PendingVendorDcRequest;
+          vendorMatch: boolean;
+          qtyMatch: boolean;
+          exactProductMatch: boolean;
+          eligible: boolean;
+        }>;
+      }> = [];
+
+      manualItems.forEach((mItem: any, manualItemIdx: number) => {
         const manualSc = (scList as any[])?.find((s: any) => s.id === mItem.scId);
-        const manualProdNorm = normIgnoreCaseSpaces(mItem.partName);
         const manualRm = mItem.rmItemId
           ? ((manualSc?.rmRequest?.items as any[]) || []).find((r: any) => r.id === mItem.rmItemId)
           : null;
-        const manualMatNorm = normIgnoreCaseSpaces(manualRm?.material);
+        const manualProdName = mItem.partName || '';
+        const manualMatName = manualRm?.material || '';
+        const hasGradeTag = Boolean(extractGrade(manualProdName) || extractGrade(manualMatName));
 
-        for (const req of pendingRequests) {
+        const candidates: Array<{
+          req: PendingVendorDcRequest;
+          vendorMatch: boolean;
+          qtyMatch: boolean;
+          exactProductMatch: boolean;
+          eligible: boolean;
+        }> = [];
+
+        for (const req of suggestionPool) {
           const sameSc =
             (req.rmScId && req.rmScId === mItem.scId) ||
             (!req.rmScId &&
               normIgnoreCaseSpaces(req.scNumber) === normIgnoreCaseSpaces(manualSc?.scNumber));
           if (!sameSc) continue;
-          const reqProdNorm = normIgnoreCaseSpaces(req.productName);
-          const sameProduct =
-            (manualProdNorm && manualProdNorm === reqProdNorm) ||
-            (manualMatNorm && manualMatNorm === reqProdNorm);
-          if (sameProduct) {
-            dupMatches.push({
-              manualLabel: `${manualSc?.scNumber || mItem.partNumber || 'SC'} — ${mItem.partName || 'Item'} (Qty ${mItem.quantityDispatched})`,
-              req,
-            });
-          }
+
+          const prodMatched =
+            isFuzzyProdMatch(manualProdName, req.productName) ||
+            (manualMatName ? isFuzzyProdMatch(manualMatName, req.productName) : false);
+          if (!prodMatched) continue;
+
+          const vendorMatch = req.vendorId === data.vendorId;
+          const qtyMatch = Math.abs(Number(req.quantity) - Number(mItem.quantityDispatched)) <= 0.0001;
+          const exactProductMatch =
+            normIgnoreCaseSpaces(manualProdName) === normIgnoreCaseSpaces(req.productName) ||
+            (Boolean(manualMatName) &&
+              normIgnoreCaseSpaces(manualMatName) === normIgnoreCaseSpaces(req.productName));
+
+          candidates.push({
+            req,
+            vendorMatch,
+            qtyMatch,
+            exactProductMatch,
+            eligible: vendorMatch && qtyMatch,
+          });
         }
-      }
-      if (dupMatches.length > 0) {
-        setManualDupWarning({ matches: dupMatches, payload });
+
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => Number(b.eligible) - Number(a.eligible));
+          groups.push({
+            manualItemIdx,
+            manualLabel: `${manualSc?.scNumber || mItem.partNumber || 'SC'} — ${mItem.partName || 'Item'} (Qty ${mItem.quantityDispatched})`,
+            hasGradeTag,
+            candidates,
+          });
+        }
+      });
+
+      if (groups.length > 0) {
+        setModalLinkChoices({});
+        setManualDupWarning({ groups, payload });
         return;
       }
     }
@@ -1252,57 +1349,190 @@ export function Type1DispatchWizard() {
         </form>
       </FormProvider>
 
-      {/* Manual line matches pending Production request confirmation modal */}
-      {manualDupWarning && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white border border-amber-200 rounded-xl shadow-2xl w-full max-w-lg p-5 space-y-4">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <h3 className="text-base font-semibold text-slate-900">
-                  Manual line matches a pending Production request
-                </h3>
-                <p className="text-xs text-slate-600 mt-1">
-                  The following manual line(s) have the same SC and product as a pending request for this vendor. Raising them manually will <strong>not</strong> mark the Production request as DC_RAISED.
+      {/* Manual line matches pending Production request confirmation modal (D4) */}
+      {manualDupWarning && (() => {
+        const linkedOffset = manualDupWarning.payload.items.findIndex((it: any) => !it.requestId);
+        const chosenIds = Object.values(modalLinkChoices).filter(Boolean);
+        const hasDuplicateChoice = new Set(chosenIds).size !== chosenIds.length;
+        const canLinkSubmit = chosenIds.length > 0 && !hasDuplicateChoice;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="bg-white border border-amber-200 rounded-xl shadow-2xl w-full max-w-2xl p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Manual line matches pending Production request(s)
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Select a matching request to link it (only allowed when <strong>vendor and quantity match</strong>), or keep the line manual (RM-only). Nothing is linked automatically.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3 max-h-80 overflow-y-auto text-xs">
+                {manualDupWarning.groups.map((grp) => {
+                  const chosenId = modalLinkChoices[grp.manualItemIdx] || '';
+                  const eligibleCount = grp.candidates.filter((c) => c.eligible).length;
+                  return (
+                    <div
+                      key={grp.manualItemIdx}
+                      className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 space-y-2"
+                    >
+                      <div className="font-semibold text-amber-950">
+                        Manual: {grp.manualLabel}
+                      </div>
+                      {!grp.hasGradeTag && grp.candidates.length > 1 && (
+                        <p className="text-[11px] font-semibold text-amber-800">
+                          This line has no HM/LM suffix and multiple requests match — choose explicitly if linking.
+                        </p>
+                      )}
+                      <div className="space-y-1.5">
+                        {grp.candidates.map(({ req, vendorMatch, qtyMatch, exactProductMatch, eligible }) => {
+                          const isSelected = chosenId === req.requestId;
+                          return (
+                            <label
+                              key={req.requestId}
+                              className={`flex items-start gap-2.5 p-2.5 rounded border ${
+                                eligible
+                                  ? isSelected
+                                    ? 'bg-indigo-50 border-indigo-400 cursor-pointer'
+                                    : 'bg-white border-amber-200 hover:bg-slate-50 cursor-pointer'
+                                  : 'bg-slate-50 border-slate-200 opacity-80 cursor-not-allowed'
+                              }`}
+                            >
+                              {eligible ? (
+                                <input
+                                  type="radio"
+                                  name={`manual-link-${grp.manualItemIdx}`}
+                                  checked={isSelected}
+                                  onChange={() =>
+                                    setModalLinkChoices((prev) => ({
+                                      ...prev,
+                                      [grp.manualItemIdx]: req.requestId,
+                                    }))
+                                  }
+                                  className="mt-0.5"
+                                />
+                              ) : (
+                                <span className="mt-0.5 px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[10px] font-semibold shrink-0">
+                                  Info only
+                                </span>
+                              )}
+                              <div className="flex-1 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono font-bold text-slate-900">{req.scNumber}</span>
+                                  <span className="font-semibold text-slate-800">{req.productName}</span>
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px]">
+                                    {req.operationName}
+                                  </span>
+                                  <span className="font-mono text-[10px] font-bold text-blue-700">
+                                    Qty: {Number(req.quantity)}
+                                  </span>
+                                  <span className="text-[10px] text-slate-600">
+                                    Vendor: {req.vendorName}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-slate-400" title={req.requestId}>
+                                    {req.requestId.slice(0, 8)}...
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                                  {eligible && !exactProductMatch && (
+                                    <span className="text-amber-800 font-semibold">
+                                      Product name differs — verify before linking
+                                    </span>
+                                  )}
+                                  {!vendorMatch && (
+                                    <span className="text-rose-700 font-semibold">
+                                      Different vendor (cannot link)
+                                    </span>
+                                  )}
+                                  {!qtyMatch && (
+                                    <span className="text-rose-700 font-semibold">
+                                      Qty mismatch (cannot link)
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      {eligibleCount > 0 && chosenId && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setModalLinkChoices((prev) => {
+                              const next = { ...prev };
+                              delete next[grp.manualItemIdx];
+                              return next;
+                            })
+                          }
+                          className="text-[11px] text-slate-600 underline cursor-pointer"
+                        >
+                          Clear selection (keep this line manual)
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {hasDuplicateChoice && (
+                <p className="text-xs font-semibold text-rose-700">
+                  Each Production request can only be linked to one DC line.
                 </p>
+              )}
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManualDupWarning(null);
+                    setModalLinkChoices({});
+                  }}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = manualDupWarning.payload;
+                    setManualDupWarning(null);
+                    setModalLinkChoices({});
+                    createDcMutation.mutate(p);
+                  }}
+                  className="px-4 py-2 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 cursor-pointer"
+                >
+                  Keep Manual (RM-only)
+                </button>
+                <button
+                  type="button"
+                  disabled={!canLinkSubmit}
+                  onClick={() => {
+                    const base = manualDupWarning.payload;
+                    const nextItems = base.items.map((it: any, idx: number) => {
+                      if (linkedOffset < 0 || idx < linkedOffset) return it;
+                      const manualIdx = idx - linkedOffset;
+                      const pickedReqId = modalLinkChoices[manualIdx];
+                      if (!pickedReqId) return it;
+                      return { ...it, requestId: pickedReqId };
+                    });
+                    setManualDupWarning(null);
+                    setModalLinkChoices({});
+                    createDcMutation.mutate({ ...base, items: nextItems });
+                  }}
+                  className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-500 disabled:opacity-50 cursor-pointer"
+                >
+                  Link &amp; Submit DC
+                </button>
               </div>
             </div>
-            <div className="space-y-2 max-h-48 overflow-y-auto text-xs">
-              {manualDupWarning.matches.map((m, i) => (
-                <div
-                  key={`${m.req.requestId}-${i}`}
-                  className="p-2.5 rounded-lg bg-amber-50 border border-amber-200"
-                >
-                  <div className="font-semibold text-amber-950">Manual: {m.manualLabel}</div>
-                  <div className="text-amber-800 mt-0.5">
-                    Pending Request: <span className="font-mono font-bold">{m.req.scNumber}</span> — {m.req.productName} ({m.req.operationName}, Qty {Number(m.req.quantity)})
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setManualDupWarning(null)}
-                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = manualDupWarning.payload;
-                  setManualDupWarning(null);
-                  createDcMutation.mutate(p);
-                }}
-                className="px-4 py-2 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 cursor-pointer"
-              >
-                Proceed Anyway
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Shared DC Product Lock Conflict Modal */}
       <DcLockModal

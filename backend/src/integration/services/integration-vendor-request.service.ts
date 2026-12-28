@@ -746,23 +746,25 @@ export class IntegrationVendorRequestService {
       .map((rw) => {
         const isDistinctReworkDc = Boolean(rw.reworkDc && rw.reworkDcId && rw.reworkDcId !== rw.sourceDcId);
         const rwItems = isDistinctReworkDc ? (rw.reworkDc?.items ?? []) : [];
-        const rwPending = this.roundQty(
-          rwItems.reduce((sum, it) => sum + Number(it.qcPendingQty ?? 0), 0),
-        );
-        const rwPassed = this.roundQty(
-          rwItems.reduce((sum, it) => sum + Number(it.qcPassedQty ?? 0), 0),
-        );
-        const rwRejected = this.roundQty(
-          rwItems.reduce((sum, it) => sum + Number(it.qcRejectedQty ?? 0), 0),
-        );
-        const rwTotalReturned = this.roundQty(rwPending + rwPassed + rwRejected);
+        const rwPending = isDistinctReworkDc
+          ? this.roundQty(rwItems.reduce((sum, it) => sum + Number(it.qcPendingQty ?? 0), 0))
+          : this.roundQty(Number(rw.cycleQcPendingQty ?? 0));
+        const rwPassed = isDistinctReworkDc
+          ? this.roundQty(rwItems.reduce((sum, it) => sum + Number(it.qcPassedQty ?? 0), 0))
+          : this.roundQty(Number(rw.cycleQcPassedQty ?? 0));
+        const rwRejected = isDistinctReworkDc
+          ? this.roundQty(rwItems.reduce((sum, it) => sum + Number(it.qcRejectedQty ?? 0), 0))
+          : this.roundQty(Number(rw.cycleQcRejectedQty ?? 0));
+        const rwTotalReturned = isDistinctReworkDc
+          ? this.roundQty(rwPending + rwPassed + rwRejected)
+          : this.roundQty(Number(rw.cycleReturnedQty ?? rwPending + rwPassed + rwRejected));
         const cycleQty = this.roundQty(Number(rw.rejectedQty ?? 0));
 
         let cycleStatus: string = rw.reworkStatus;
-        if (rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED && isDistinctReworkDc) {
+        if (rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED) {
           if (rwPending > 0.0001) {
             cycleStatus = 'QC_PENDING';
-          } else if (rwPassed + rwRejected >= cycleQty - 0.0001) {
+          } else if (rwPassed + rwRejected >= cycleQty - 0.0001 && cycleQty > 0) {
             cycleStatus = rwRejected > 0.0001 ? 'FAILED_REWORK' : 'PASSED';
           } else if (rwTotalReturned > 0.0001) {
             cycleStatus = 'PARTIALLY_RETURNED';

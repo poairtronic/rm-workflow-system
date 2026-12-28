@@ -241,6 +241,31 @@ export class DeliveryChallanService {
               `Quantity is locked to the full requested quantity (${reqQty})`,
             );
           }
+          // HM <-> LM mutual exclusion for linked Production request lines only (manual lines unchanged)
+          const extractGradeTag = (s?: string | null): 'HM' | 'LM' | null => {
+            const up = (s || '').toUpperCase();
+            const hasHm = /\bHM\b/.test(up);
+            const hasLm = /\bLM\b/.test(up);
+            if (hasHm && !hasLm) return 'HM';
+            if (hasLm && !hasHm) return 'LM';
+            return null;
+          };
+          const reqGrade = extractGradeTag(linkedRequest.productName);
+          const itemLabel =
+            itemDto.partName ||
+            (itemDto as any).poPartLabel ||
+            itemDto.partNumber ||
+            '';
+          const itemGrade = extractGradeTag(itemLabel);
+          if (
+            (reqGrade === 'HM' && itemGrade === 'LM') ||
+            (reqGrade === 'LM' && itemGrade === 'HM')
+          ) {
+            throw new ConflictException({
+              code: 'HM_LM_MISMATCH',
+              message: `${reqGrade} request ${linkedRequest.requestId} cannot be linked to an ${itemGrade} DC line`,
+            });
+          }
         }
       }
 
@@ -2752,6 +2777,23 @@ export class DeliveryChallanService {
         // Increment QC pending queue (only if material was physically inwarded > 0)
         if (qtyReceived > 0) {
           challanItem.qcPendingQty = Number(challanItem.qcPendingQty || 0) + qtyReceived;
+          if (this.isVendorDcV2Enabled() && activeReworks && activeReworks.length > 0) {
+            let remainingInward = qtyReceived;
+            for (const rw of activeReworks) {
+              if (remainingInward <= 0.0001) break;
+              const matchesLine = rw.sourceDcItemId
+                ? rw.sourceDcItemId === challanItem.id
+                : rw.productId === challanItem.productId || rw.partNumber === challanItem.partNumber;
+              if (!matchesLine) continue;
+              const capacity = Math.max(0, Number(rw.rejectedQty || 0) - Number(rw.cycleReturnedQty || 0));
+              if (capacity <= 0.0001) continue;
+              const alloc = Math.min(remainingInward, capacity);
+              rw.cycleReturnedQty = Number((Number(rw.cycleReturnedQty || 0) + alloc).toFixed(3));
+              rw.cycleQcPendingQty = Number((Number(rw.cycleQcPendingQty || 0) + alloc).toFixed(3));
+              await queryRunner.manager.save(rw);
+              remainingInward -= alloc;
+            }
+          }
         }
 
         // Store editable actualReceivedQty and returnTargetBinId
@@ -3154,6 +3196,39 @@ export class DeliveryChallanService {
         inspectedAt: new Date(dto.inspectionDate || Date.now()),
       });
       await manager.save(inspectionLog);
+
+      // D5: Update same-vendor active rework cycle QC counters on this reused DC line
+      if (v2Enabled && typeof reworkRepo.find === 'function') {
+        const activeSameVendorReworks = await reworkRepo.find({
+          where: {
+            sourceDcId: challan.id,
+            reworkDcId: challan.id,
+            reworkStatus: ReworkItemStatus.RE_DISPATCHED,
+          },
+          order: { updatedAt: 'ASC' },
+        });
+        let remPassed = passedQty;
+        let remRejected = rejectedQty;
+        for (const rw of activeSameVendorReworks) {
+          if (remPassed <= 0.0001 && remRejected <= 0.0001) break;
+          const matchesLine = rw.sourceDcItemId
+            ? rw.sourceDcItemId === challanItem.id
+            : rw.productId === challanItem.productId || rw.partNumber === challanItem.partNumber;
+          if (!matchesLine) continue;
+          const pendingInCycle = Number(rw.cycleQcPendingQty || 0);
+          if (pendingInCycle <= 0.0001) continue;
+          let avail = pendingInCycle;
+          const passAlloc = Math.min(remPassed, avail);
+          avail -= passAlloc;
+          remPassed -= passAlloc;
+          const rejAlloc = Math.min(remRejected, avail);
+          remRejected -= rejAlloc;
+          rw.cycleQcPendingQty = Number(Math.max(0, pendingInCycle - passAlloc - rejAlloc).toFixed(3));
+          rw.cycleQcPassedQty = Number((Number(rw.cycleQcPassedQty || 0) + passAlloc).toFixed(3));
+          rw.cycleQcRejectedQty = Number((Number(rw.cycleQcRejectedQty || 0) + rejAlloc).toFixed(3));
+          await manager.save(rw);
+        }
+      }
 
       await itemRepo.save(challanItem);
     }

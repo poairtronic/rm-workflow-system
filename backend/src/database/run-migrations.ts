@@ -19,6 +19,7 @@ import { AddPoReceivedDateToPurchaseOrders1795200000000 } from './migrations/179
 import { AddVendorDcRequests1795300000000 } from './migrations/1795300000000-AddVendorDcRequests.js';
 import { AddVendorDcQcVerdicts1795400000000 } from './migrations/1795400000000-AddVendorDcQcVerdicts.js';
 import { AddVendorDcV2Columns1795500000000 } from './migrations/1795500000000-AddVendorDcV2Columns.js';
+import { AddReworkCycleCounters1795600000000 } from './migrations/1795600000000-AddReworkCycleCounters.js';
 
 try {
   dns.setServers(['8.8.8.8', '1.1.1.1']);
@@ -116,6 +117,11 @@ export const CRITICAL_MIGRATIONS = [
     name: 'AddVendorDcV2Columns1795500000000',
     timestamp: 1795500000000,
     MigrationClass: AddVendorDcV2Columns1795500000000,
+  },
+  {
+    name: 'AddReworkCycleCounters1795600000000',
+    timestamp: 1795600000000,
+    MigrationClass: AddReworkCycleCounters1795600000000,
   },
 ];
 
