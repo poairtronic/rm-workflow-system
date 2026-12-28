@@ -13,7 +13,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, IsNull, Not, Repository } from 'typeorm';
-import { IsUUID } from 'class-validator';
+import { IsBoolean, IsOptional, IsUUID } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../auth/guards/roles.guard.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
@@ -32,6 +32,10 @@ import { SalesOrderComponent, ScStatus } from '../sc/entities/sc.entity.js';
 class LinkExistingDcItemDto {
   @IsUUID()
   dcItemId: string;
+
+  @IsOptional()
+  @IsBoolean()
+  confirmProductMismatch?: boolean;
 }
 
 function normText(s?: string | null): string {
@@ -337,6 +341,15 @@ export class VendorDcRequestUiController {
         throw new ConflictException({
           code: 'HM_LM_MISMATCH',
           message: `${reqGrade} request cannot be linked to an ${itemGrade} DC line`,
+        });
+      }
+
+      // Require explicit confirmation when DC line product differs from request product
+      const exactProductMatch = normText(itemLabel) === normText(request.productName);
+      if (!exactProductMatch && dto.confirmProductMismatch !== true) {
+        throw new ConflictException({
+          code: 'PRODUCT_MISMATCH_CONFIRMATION_REQUIRED',
+          message: `Product name differs (DC line: "${itemLabel}", Request: "${request.productName}"). Explicit confirmation is required to link.`,
         });
       }
 

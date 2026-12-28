@@ -86,6 +86,7 @@ export function VendorDcInfoWorkspace() {
   // Link existing DC modal state
   const [linkReq, setLinkReq] = useState<VendorDcRequestItem | null>(null);
   const [selectedLinkItemId, setSelectedLinkItemId] = useState<string>('');
+  const [confirmProductMismatch, setConfirmProductMismatch] = useState(false);
   const [linkSubmitting, setLinkSubmitting] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
 
@@ -144,6 +145,7 @@ export function VendorDcInfoWorkspace() {
   const openLinkModal = (req: VendorDcRequestItem) => {
     setLinkReq(req);
     setSelectedLinkItemId('');
+    setConfirmProductMismatch(false);
     setLinkError(null);
   };
 
@@ -151,21 +153,37 @@ export function VendorDcInfoWorkspace() {
     if (linkSubmitting) return;
     setLinkReq(null);
     setSelectedLinkItemId('');
+    setConfirmProductMismatch(false);
     setLinkError(null);
   };
 
+  const selectedLinkCandidate = linkCandidates.find(
+    (c) => c.dcItemId === selectedLinkItemId,
+  );
+  const requiresProductConfirm = Boolean(
+    selectedLinkCandidate && !selectedLinkCandidate.exactProductMatch,
+  );
+
   const handleConfirmLink = async () => {
     if (!linkReq || !selectedLinkItemId) return;
+    if (requiresProductConfirm && !confirmProductMismatch) {
+      setLinkError('Please confirm that the differing product names refer to the same item.');
+      return;
+    }
     setLinkSubmitting(true);
     setLinkError(null);
     try {
       const res = await api.post<{ dcNumber: string }>(
         `/api/vendor-dc-requests/${linkReq.requestId}/link-dc-item`,
-        { dcItemId: selectedLinkItemId },
+        {
+          dcItemId: selectedLinkItemId,
+          ...(requiresProductConfirm ? { confirmProductMismatch: true } : {}),
+        },
       );
       toast.success(`Linked request to existing DC ${res.dcNumber}`);
       setLinkReq(null);
       setSelectedLinkItemId('');
+      setConfirmProductMismatch(false);
       await queryClient.invalidateQueries({ queryKey: ['vendor-dc-requests'] });
     } catch (err: any) {
       setLinkError(
@@ -721,7 +739,11 @@ export function VendorDcInfoWorkspace() {
                           name="link-dc-candidate"
                           disabled={!c.canLink}
                           checked={selected}
-                          onChange={() => setSelectedLinkItemId(c.dcItemId)}
+                          onChange={() => {
+                            setSelectedLinkItemId(c.dcItemId);
+                            setConfirmProductMismatch(false);
+                            setLinkError(null);
+                          }}
                           className="mt-1"
                         />
                         <div className="flex-1 space-y-1">
@@ -766,6 +788,33 @@ export function VendorDcInfoWorkspace() {
                 </div>
               )}
 
+              {requiresProductConfirm && selectedLinkCandidate && (
+                <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 space-y-2 text-xs">
+                  <div className="font-semibold text-amber-900 dark:text-amber-200">
+                    Product name differs between Request and DC line
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                    <div className="p-2 rounded bg-white dark:bg-[#0f1322] border border-amber-200 dark:border-amber-800">
+                      <span className="text-slate-500 block">Request product</span>
+                      <span className="font-semibold text-slate-900 dark:text-white">{linkReq.productName}</span>
+                    </div>
+                    <div className="p-2 rounded bg-white dark:bg-[#0f1322] border border-amber-200 dark:border-amber-800">
+                      <span className="text-slate-500 block">DC line product</span>
+                      <span className="font-semibold text-slate-900 dark:text-white">{selectedLinkCandidate.productName}</span>
+                    </div>
+                  </div>
+                  <label className="flex items-start gap-2 cursor-pointer text-amber-950 dark:text-amber-100 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={confirmProductMismatch}
+                      onChange={(e) => setConfirmProductMismatch(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>I confirm these two product names refer to the same item and want to link them.</span>
+                  </label>
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-[#1f2640]">
                 <button
                   type="button"
@@ -777,7 +826,11 @@ export function VendorDcInfoWorkspace() {
                 </button>
                 <button
                   type="button"
-                  disabled={!selectedLinkItemId || linkSubmitting}
+                  disabled={
+                    !selectedLinkItemId ||
+                    linkSubmitting ||
+                    (requiresProductConfirm && !confirmProductMismatch)
+                  }
                   onClick={() => void handleConfirmLink()}
                   className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-500 disabled:opacity-50 cursor-pointer"
                 >
