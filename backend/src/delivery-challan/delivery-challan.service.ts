@@ -3086,20 +3086,41 @@ export class DeliveryChallanService {
         const resolvedPartLabel = challanItem.poPartLabel || (resolvedPoNumber ? `${resolvedPoNumber} - ${challanItem.partNumber || challanItem.partName || challanItem.product?.name || 'Material'}` : challanItem.partNumber || challanItem.product?.code || 'Defective Material');
         const resolvedPartName = challanItem.poPartLabel || challanItem.partName || challanItem.product?.name || resolvedPartLabel;
 
+        let priorRework: DcReworkItem | null = null;
+        if (v2Enabled && !options?.parentReworkRef && typeof reworkRepo.find === 'function') {
+          const candidates = await reworkRepo.find({
+            where: { reworkDcId: challan.id, reworkStatus: ReworkItemStatus.RE_DISPATCHED },
+            order: { updatedAt: 'DESC' },
+          });
+          priorRework =
+            candidates.find(
+              (rw) =>
+                Boolean(rw.reworkRef) &&
+                (rw.sourceDcItemId === challanItem.id ||
+                  (rw.productId && rw.productId === challanItem.productId) ||
+                  rw.reworkDcId !== rw.sourceDcId),
+            ) ?? null;
+        }
+
+        const effectiveRequestId = challanItem.requestId ?? priorRework?.requestId ?? null;
+        const effectiveParentReworkRef = options?.parentReworkRef ?? priorRework?.reworkRef ?? null;
+        const shouldGenerateReworkRef =
+          linkedReq?.qcMode === VendorDcQcMode.RM ||
+          (!linkedReq?.qcMode && linkedReq?.verificationMode === VendorDcVerificationMode.SINGLE) ||
+          (source === 'integration' && Boolean(linkedReq?.qcMode)) ||
+          Boolean(priorRework?.reworkRef);
+
         const reworkItem = reworkRepo.create({
           sourceDcId: challan.id,
           sourceDcNumber: challan.challanNumber,
           ...(v2Enabled
             ? {
                 sourceDcItemId: challanItem.id,
-                requestId: challanItem.requestId ?? null,
+                requestId: effectiveRequestId,
                 reworkRef:
                   options?.reworkRef ??
-                  (linkedReq?.qcMode === VendorDcQcMode.RM ||
-                  (source === 'integration' && Boolean(linkedReq?.qcMode))
-                    ? randomUUID()
-                    : null),
-                parentReworkRef: options?.parentReworkRef ?? null,
+                  (shouldGenerateReworkRef ? randomUUID() : null),
+                parentReworkRef: effectiveParentReworkRef,
               }
             : {}),
           dcType: challan.type,

@@ -409,5 +409,72 @@ describe('DeliveryChallanService — V1-V4 Vendor DC Rules', () => {
       expect(savedReworks[0].reworkRef).toBe(reworkRef);
       expect(savedReworks[0].parentReworkRef).toBe(parentReworkRef);
     });
+
+    it('chains parentReworkRef and preserves requestId on repeat rework failure in RM mode', async () => {
+      process.env.VENDOR_DC_V2_ENABLED = 'true';
+      const origReqId = '11111111-1111-4111-8111-111111111111';
+      const firstReworkRef = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+      const reworkChallan: any = {
+        id: 'dc-rework-1',
+        challanNumber: 'SDC/2627/0099',
+        type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
+        status: DeliveryChallanStatus.PARTIALLY_RETURNED,
+        vendorId: 'vendor-2',
+        vendor: { id: 'vendor-2', name: 'Vendor Two' },
+        items: [
+          {
+            id: 'rework-item-line-1',
+            challanId: 'dc-rework-1',
+            requestId: null,
+            scId: 'sc-1',
+            sc: { id: 'sc-1', scNumber: 'SC-101' },
+            productId: 'prod-1',
+            product: { id: 'prod-1', name: 'Shaft A', uom: 'PCS' },
+            quantityDispatched: 1,
+            actualReceivedQty: 1,
+            qcPendingQty: 1,
+            qcPassedQty: 0,
+            qcRejectedQty: 0,
+          },
+        ],
+      };
+      savedItems = [...reworkChallan.items];
+      savedReworks = [
+        {
+          id: 'rw-prior',
+          sourceDcId: 'dc-1',
+          sourceDcItemId: 'item-1',
+          requestId: origReqId,
+          productId: 'prod-1',
+          reworkDcId: 'dc-rework-1',
+          reworkDcNumber: 'SDC/2627/0099',
+          reworkRef: firstReworkRef,
+          parentReworkRef: null,
+          reworkStatus: ReworkItemStatus.RE_DISPATCHED,
+        },
+      ];
+      mockQueryRunner.manager.findOne = vi.fn(async (entity) => {
+        if (entity === DeliveryChallan) return reworkChallan;
+        return null;
+      });
+
+      const res = await service.qcInspectChallanInTransaction(
+        mockQueryRunner.manager,
+        'dc-rework-1',
+        {
+          items: [{ itemId: 'rework-item-line-1', passedQty: 0, rejectedQty: 1, qcRemarks: 'Failed again' }],
+        },
+        'user-1',
+        { source: 'manual' },
+      );
+
+      expect(res.challan.status).toBe(DeliveryChallanStatus.CLOSED);
+      expect(savedReworks).toHaveLength(2);
+      const repeatRw = savedReworks[1];
+      expect(repeatRw.requestId).toBe(origReqId);
+      expect(repeatRw.parentReworkRef).toBe(firstReworkRef);
+      expect(repeatRw.reworkRef).toMatch(UUID_REGEX);
+      expect(repeatRw.reworkRef).not.toBe(firstReworkRef);
+    });
   });
 });

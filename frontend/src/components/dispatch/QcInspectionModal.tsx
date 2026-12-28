@@ -320,7 +320,7 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
                       )}
                       {bothRecordOnly && (
                         <span className="text-[10px] bg-amber-50 text-amber-800 px-2 py-0.5 rounded font-semibold border border-amber-200">
-                          Record only — Production verdict is final
+                          Do QC in Production (RM record-only)
                         </span>
                       )}
                     </div>

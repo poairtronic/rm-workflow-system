@@ -21,7 +21,7 @@ export function runVendorDcQcModeTests() {
 
   // Display labels
   assertEq(getQcModeLabel('PRODUCTION', 'DUAL'), 'Do QC in Production', 'PRODUCTION label');
-  assertEq(getQcModeLabel('BOTH', 'DUAL'), 'BOTH (RM record only)', 'BOTH label');
+  assertEq(getQcModeLabel('BOTH', 'DUAL'), 'Do QC in Production (RM record-only)', 'BOTH label');
   assertEq(getQcModeLabel('RM', 'SINGLE'), 'RM QC', 'RM label');
   assertEq(getQcModeLabel(null, 'SINGLE'), 'SINGLE', 'Legacy fallback label');
 

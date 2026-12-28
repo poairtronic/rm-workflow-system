@@ -262,6 +262,36 @@ describe('IntegrationVendorRequestService — V0 to V4 rules', () => {
       expect(res.qcMode).toBe(VendorDcQcMode.BOTH);
     });
 
+    it('derives qcMode=RM from SINGLE and keeps DUAL legacy when qcMode is omitted under V2', async () => {
+      process.env.VENDOR_DC_V2_ENABLED = 'true';
+      storedRequest = null;
+
+      const singleRes = await service.createOrGetIdempotent({
+        requestId: '22222222-2222-4222-8222-222222222222',
+        vendorId: 'vendor-1',
+        rmScId: 'sc-1',
+        scNumber: 'SC-101',
+        productName: 'Shaft A',
+        operationName: 'CNC Turning',
+        quantity: 5,
+        verificationMode: VendorDcVerificationMode.SINGLE,
+      });
+      expect(singleRes.qcMode).toBe(VendorDcQcMode.RM);
+
+      storedRequest = null;
+      const dualRes = await service.createOrGetIdempotent({
+        requestId: '22222222-2222-4222-8222-222222222223',
+        vendorId: 'vendor-1',
+        rmScId: 'sc-1',
+        scNumber: 'SC-101',
+        productName: 'Shaft A',
+        operationName: 'CNC Turning',
+        quantity: 5,
+        verificationMode: VendorDcVerificationMode.DUAL,
+      });
+      expect(dualRes.qcMode).toBeNull();
+    });
+
     it('omits V2 fields when VENDOR_DC_V2_ENABLED=false', async () => {
       process.env.VENDOR_DC_V2_ENABLED = 'false';
       storedRequest = null;
@@ -480,7 +510,7 @@ describe('IntegrationVendorRequestService — V0 to V4 rules', () => {
   });
 
   describe('getByRequestId (GET /api/integration/vendor-dc-requests/:requestId)', () => {
-    it('returns rmVerdictRecord, reworkCycles[], and dcLineClosed=true even with pending rework', async () => {
+    it('returns rmVerdictRecord, reworkCycles[], and dcLineClosed=false while rework DC is not yet raised', async () => {
       process.env.VENDOR_DC_V2_ENABLED = 'true';
       const rwRef = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
       const parentRef = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -529,7 +559,7 @@ describe('IntegrationVendorRequestService — V0 to V4 rules', () => {
       const res = await service.getByRequestId(storedRequest.requestId);
 
       expect(res.qcMode).toBe(VendorDcQcMode.BOTH);
-      expect(res.dcLineClosed).toBe(true);
+      expect(res.dcLineClosed).toBe(false);
       expect(res.rmVerdictRecord).toEqual({
         passedQty: 4,
         rejectedQty: 1,

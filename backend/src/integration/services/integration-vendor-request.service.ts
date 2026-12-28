@@ -204,7 +204,12 @@ export class IntegrationVendorRequestService {
     const normalizedNotes = dto.notes?.trim() || null;
 
     const v2Enabled = process.env.VENDOR_DC_V2_ENABLED === 'true';
-    const normalizedQcMode = v2Enabled ? (dto.qcMode ?? null) : null;
+    const normalizedQcMode = v2Enabled
+      ? (dto.qcMode ??
+        (dto.verificationMode === VendorDcVerificationMode.SINGLE
+          ? VendorDcQcMode.RM
+          : null))
+      : null;
 
     if (!normalizedScNumber || !normalizedProductName || !normalizedOperationName) {
       throw new BadRequestException(
@@ -786,13 +791,19 @@ export class IntegrationVendorRequestService {
         };
       });
 
-    // Compute dcLineClosed matching RM's normal close rule (all quantities accounted,
-    // even if a failed quantity is waiting in the rework queue).
+    // Compute dcLineClosed per line item for V2 requests:
+    // If rejectedQty > 0 created rework items, keep dcLineClosed=false until every linked rework DC is raised
+    // (while RM's own DC header status keeps its normal close behavior unchanged).
     let dcLineClosed: boolean | null = null;
     if (r.qcMode && hasDcItem) {
       const targetQty = Number(r.quantity);
       const accountedQty = (qcPassedQty ?? 0) + (qcRejectedQty ?? 0);
-      dcLineClosed = (qcPendingQty ?? 0) <= 0.0001 && accountedQty >= targetQty - 0.0001;
+      const allAccounted =
+        (qcPendingQty ?? 0) <= 0.0001 && accountedQty >= targetQty - 0.0001;
+      const allReworksRaised = reworkItems.every(
+        (rw) => rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED && Boolean(rw.reworkDcNumber),
+      );
+      dcLineClosed = allAccounted && allReworksRaised;
     }
 
     return {

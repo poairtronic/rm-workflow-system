@@ -8,7 +8,7 @@ import { DispatchPayloadGrid } from './DispatchPayloadGrid';
 import { SearchSelect } from '../ui/SearchSelect';
 import { VendorSlaSelector } from '../dc/VendorSlaSelector';
 import { DcLockModal } from '../dc/DcLockModal';
-import { getQcModeLabel, isProductionQcMode } from '../../utils/vendorDcQcMode';
+import { getQcModeLabel, isBothQcMode, isProductionQcMode } from '../../utils/vendorDcQcMode';
 import type { ProductLockConflict } from '../../types/delivery-challan.dto';
 
 interface PendingVendorDcRequest {
@@ -822,8 +822,24 @@ export function Type1DispatchWizard() {
                             <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
                               {req.qcMode || req.verificationMode}
                             </span>
+                            {req.vendorName && (
+                              <span className="text-[11px] text-slate-500">
+                                {req.vendorName}
+                              </span>
+                            )}
+                            <span
+                              className="font-mono text-[10px] text-slate-400"
+                              title={req.requestId}
+                            >
+                              {req.requestId.slice(0, 8)}...
+                            </span>
                             {isProductionQcMode(req.qcMode) && (
                               <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                                {getQcModeLabel(req.qcMode, req.verificationMode)}
+                              </span>
+                            )}
+                            {isBothQcMode(req.qcMode) && (
+                              <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
                                 {getQcModeLabel(req.qcMode, req.verificationMode)}
                               </span>
                             )}
@@ -903,6 +919,11 @@ export function Type1DispatchWizard() {
                                 </span>
                                 {isProductionQcMode(req.qcMode) && (
                                   <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                                    {getQcModeLabel(req.qcMode, req.verificationMode)}
+                                  </span>
+                                )}
+                                {isBothQcMode(req.qcMode) && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
                                     {getQcModeLabel(req.qcMode, req.verificationMode)}
                                   </span>
                                 )}

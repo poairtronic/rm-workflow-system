@@ -680,7 +680,7 @@ export function ActiveCustodyBoard({
                                   )}
                                   {isBothQcMode(item.qcMode) && (
                                     <span className="text-[10px] bg-amber-50 text-amber-800 px-1.5 py-0.2 rounded border border-amber-200 font-semibold shrink-0">
-                                      BOTH (RM record only)
+                                      Do QC in Production (RM record-only)
                                     </span>
                                   )}
                                 </div>

@@ -165,7 +165,7 @@ export function ReconciliationGrid({
                       )}
                       {isBothQcMode(originalItem?.qcMode) && (
                         <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
-                          BOTH (RM record only)
+                          Do QC in Production (RM record-only)
                         </span>
                       )}
                     </div>

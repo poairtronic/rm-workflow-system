@@ -13,7 +13,7 @@ export function getQcModeLabel(
   verificationMode?: string | null,
 ): string {
   if (qcMode === 'PRODUCTION') return 'Do QC in Production';
-  if (qcMode === 'BOTH') return 'BOTH (RM record only)';
+  if (qcMode === 'BOTH') return 'Do QC in Production (RM record-only)';
   if (qcMode === 'RM') return 'RM QC';
   return verificationMode || '';
 }

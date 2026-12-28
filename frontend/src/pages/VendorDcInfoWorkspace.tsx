@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'react-hot-toast';
 import { RefreshCw, FilePlus2, Lock, X, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { getQcModeLabel, isBothQcMode, isProductionQcMode } from '../utils/vendorDcQcMode';
 import { api } from '../services/api';
 
 interface VendorDcRequestItem {
@@ -329,9 +330,21 @@ export function VendorDcInfoWorkspace() {
                     {req.quantity}
                   </td>
                   <td className="px-3 py-2.5">
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                      {vendorDcV2Enabled && req.qcMode ? req.qcMode : req.verificationMode}
-                    </span>
+                    <div className="flex flex-col items-start gap-1">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                        {vendorDcV2Enabled && req.qcMode ? req.qcMode : req.verificationMode}
+                      </span>
+                      {vendorDcV2Enabled && isProductionQcMode(req.qcMode) && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
+                          {getQcModeLabel(req.qcMode, req.verificationMode)}
+                        </span>
+                      )}
+                      {vendorDcV2Enabled && isBothQcMode(req.qcMode) && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800">
+                          {getQcModeLabel(req.qcMode, req.verificationMode)}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-2.5">
                     <span
@@ -425,7 +438,7 @@ export function VendorDcInfoWorkspace() {
                   <div className="text-slate-500">QC Mode</div>
                   <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
                     {vendorDcV2Enabled && activeReq.qcMode
-                      ? activeReq.qcMode
+                      ? `${activeReq.qcMode}${isProductionQcMode(activeReq.qcMode) || isBothQcMode(activeReq.qcMode) ? ` — ${getQcModeLabel(activeReq.qcMode, activeReq.verificationMode)}` : ''}`
                       : activeReq.verificationMode}
                   </div>
                 </div>
