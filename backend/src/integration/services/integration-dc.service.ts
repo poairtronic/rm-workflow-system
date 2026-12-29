@@ -8,6 +8,8 @@ import {
 
 export interface IntegrationDcLineRecord {
   lineId: string;
+  dcItemId: string;
+  requestId: string | null;
   scId: string | null;
   scNumber: string | null;
   productName: string | null;
@@ -72,6 +74,7 @@ export class IntegrationDcService {
         'dcSc.id',
         'dcSc.scNumber',
         'item.id',
+        'item.requestId',
         'item.scId',
         'item.partNumber',
         'item.partName',
@@ -116,6 +119,8 @@ export class IntegrationDcService {
         processName: dc.processName ?? dc.process?.name ?? null,
         items: (dc.items ?? []).map((item) => ({
           lineId: item.id,
+          dcItemId: item.id,
+          requestId: item.requestId ?? null,
           scId: item.scId ?? dc.scId ?? null,
           scNumber:
             item.sc?.scNumber ?? item.partNumber ?? dc.sc?.scNumber ?? null,

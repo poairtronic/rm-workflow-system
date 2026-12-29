@@ -14,6 +14,7 @@ import { IntegrationQcVerdictEnabledGuard } from '../guards/integration-qc-verdi
 import { IntegrationApiKeyGuard } from '../guards/integration-api-key.guard.js';
 import {
   CreateVendorDcRequestDto,
+  IntegrationLinkDcItemDto,
   IntegrationVendorRequestService,
   SubmitQcVerdictDto,
   type QcVerdictResponse,
@@ -48,6 +49,15 @@ export class IntegrationVendorRequestController {
     @Param('requestId', ParseUUIDPipe) requestId: string,
   ): Promise<VendorDcRequestResponse> {
     return this.service.cancelByRequestId(requestId);
+  }
+
+  @Post(':requestId/link-dc-item')
+  @HttpCode(HttpStatus.OK)
+  linkDcItem(
+    @Param('requestId', ParseUUIDPipe) requestId: string,
+    @Body() dto: IntegrationLinkDcItemDto,
+  ): Promise<VendorDcRequestResponse> {
+    return this.service.linkDcItem(requestId, dto);
   }
 
   @Post(':requestId/qc-verdict')

@@ -38,6 +38,14 @@ import {
   buildType1LockKey,
   buildType3LockKey,
 } from './utils/product-key.util.js';
+import {
+  baseProductMatch,
+  collapseSetDisplayLines,
+  extractGradeTag,
+  gradesMatchExact,
+  productsMatchForAutoLink,
+  roundDcQty,
+} from './utils/vendor-dc-match.util.js';
 
 export interface BlockingDcInfo {
   dcId: string;
@@ -172,10 +180,52 @@ export class DeliveryChallanService {
 
     try {
       const v2Enabled = this.isVendorDcV2Enabled();
+      const vendorReqEnabled = process.env.INTEGRATION_VENDOR_REQUEST_ENABLED === 'true';
       const requestItems = dto.items.filter((item) => Boolean(item.requestId));
       const linkedRequestMap = new Map<string, VendorDcRequest>();
+      const existingLinkedQtyMap = new Map<string, number>();
+      const txAllocatedQtyMap = new Map<string, number>();
+      const autoLinkedByItemIndex = new Map<number, VendorDcRequest>();
+      const expandedSetPartsByItemIndex = new Map<
+        number,
+        Array<{
+          partName: string;
+          qty: number;
+          linkedReq: VendorDcRequest | null;
+        }>
+      >();
+
+      const getRemainingPendingForReq = (req: VendorDcRequest): number => {
+        const reqQty = roundDcQty(Number(req.quantity));
+        const used = roundDcQty(
+          (existingLinkedQtyMap.get(req.requestId) ?? 0) +
+            (txAllocatedQtyMap.get(req.requestId) ?? 0),
+        );
+        return roundDcQty(Math.max(0, reqQty - used));
+      };
+
+      const loadExistingLinkedQty = async (requestIds: string[]): Promise<void> => {
+        const missing = requestIds.filter((id) => !existingLinkedQtyMap.has(id));
+        if (missing.length === 0) return;
+        for (const id of missing) existingLinkedQtyMap.set(id, 0);
+        const rows = await queryRunner.manager.getRepository(DeliveryChallanItem).find({
+          where: { requestId: In(missing) },
+          select: { id: true, requestId: true, quantityDispatched: true },
+        });
+        for (const row of rows) {
+          if (!row.requestId) continue;
+          existingLinkedQtyMap.set(
+            row.requestId,
+            roundDcQty(
+              (existingLinkedQtyMap.get(row.requestId) ?? 0) +
+                Number(row.quantityDispatched ?? 0),
+            ),
+          );
+        }
+      };
+
       if (requestItems.length > 0) {
-        if (process.env.INTEGRATION_VENDOR_REQUEST_ENABLED !== 'true') {
+        if (!vendorReqEnabled) {
           throw new NotFoundException({
             code: 'FEATURE_DISABLED',
             message: 'Vendor DC request integration is disabled',
@@ -186,18 +236,10 @@ export class DeliveryChallanService {
             'A vendor DC request must be raised as a single DC line with full quantity',
           );
         }
-        const seenRequestIds = new Set<string>();
-        for (const itemDto of requestItems) {
-          const rid = itemDto.requestId!;
-          if (seenRequestIds.has(rid)) {
-            throw new BadRequestException(
-              `Duplicate vendor DC requestId ${rid} in Delivery Challan items`,
-            );
-          }
-          seenRequestIds.add(rid);
-        }
 
-        const sortedRequestIds = Array.from(seenRequestIds).sort();
+        const sortedRequestIds = Array.from(
+          new Set(requestItems.map((i) => i.requestId!)),
+        ).sort();
         const lockedRequests = await queryRunner.manager
           .getRepository(VendorDcRequest)
           .createQueryBuilder('r')
@@ -209,6 +251,7 @@ export class DeliveryChallanService {
         for (const req of lockedRequests) {
           linkedRequestMap.set(req.requestId, req);
         }
+        await loadExistingLinkedQty(sortedRequestIds);
 
         for (const itemDto of requestItems) {
           const rid = itemDto.requestId!;
@@ -219,13 +262,19 @@ export class DeliveryChallanService {
               message: `Vendor DC request ${rid} not found`,
             });
           }
-          if (linkedRequest.status !== VendorDcRequestStatus.PENDING) {
+          if (linkedRequest.status === VendorDcRequestStatus.CANCELLED) {
+            throw new ConflictException({
+              code: 'REQUEST_CANCELLED',
+              message: `Vendor DC request ${rid} is CANCELLED`,
+            });
+          }
+          if (!v2Enabled && linkedRequest.status !== VendorDcRequestStatus.PENDING) {
             throw new ConflictException({
               code: 'REQUEST_NOT_PENDING',
               message: `Vendor DC request ${rid} is ${linkedRequest.status}, expected PENDING`,
             });
           }
-          if (dto.vendorId !== linkedRequest.vendorId) {
+          if (!v2Enabled && dto.vendorId !== linkedRequest.vendorId) {
             throw new BadRequestException('Vendor is locked to the vendor DC request');
           }
           if (!itemDto.scId) {
@@ -234,37 +283,60 @@ export class DeliveryChallanService {
           if (linkedRequest.rmScId && itemDto.scId !== linkedRequest.rmScId) {
             throw new BadRequestException('SC is locked to the vendor DC request');
           }
-          const reqQty = Number(linkedRequest.quantity);
-          const itemQty = Number(itemDto.quantityDispatched ?? 0);
-          if (Math.abs(itemQty - reqQty) > 0.0001) {
-            throw new BadRequestException(
-              `Quantity is locked to the full requested quantity (${reqQty})`,
+          const reqQty = roundDcQty(Number(linkedRequest.quantity));
+          const itemQty = roundDcQty(Number(itemDto.quantityDispatched ?? 0));
+          if (itemQty <= 0) {
+            throw new BadRequestException('Dispatched quantity must be greater than zero');
+          }
+          if (!v2Enabled) {
+            if (Math.abs(itemQty - reqQty) > 0.0001) {
+              throw new BadRequestException(
+                `Quantity is locked to the full requested quantity (${reqQty})`,
+              );
+            }
+          } else {
+            const pendingQty = getRemainingPendingForReq(linkedRequest);
+            if (itemQty > pendingQty + 0.0001) {
+              const excess = roundDcQty(itemQty - pendingQty);
+              throw new BadRequestException({
+                code: 'QTY_EXCEEDS_REQUEST_PENDING',
+                message: `Quantity (${itemQty}) exceeds pending request quantity (${pendingQty}) for ${linkedRequest.scNumber} — ${linkedRequest.productName} (${linkedRequest.operationName}). Please split into ${pendingQty} (linked) and ${excess} (separate line).`,
+              });
+            }
+            txAllocatedQtyMap.set(
+              rid,
+              roundDcQty((txAllocatedQtyMap.get(rid) ?? 0) + itemQty),
             );
           }
-          // HM <-> LM mutual exclusion for linked Production request lines only (manual lines unchanged)
-          const extractGradeTag = (s?: string | null): 'HM' | 'LM' | null => {
-            const up = (s || '').toUpperCase();
-            const hasHm = /\bHM\b/.test(up);
-            const hasLm = /\bLM\b/.test(up);
-            if (hasHm && !hasLm) return 'HM';
-            if (hasLm && !hasHm) return 'LM';
-            return null;
-          };
-          const reqGrade = extractGradeTag(linkedRequest.productName);
+
+          // HM/LM exact match for linked Production request lines only (manual lines unchanged)
           const itemLabel =
             itemDto.partName ||
             (itemDto as any).poPartLabel ||
             itemDto.partNumber ||
             '';
-          const itemGrade = extractGradeTag(itemLabel);
-          if (
-            (reqGrade === 'HM' && itemGrade === 'LM') ||
-            (reqGrade === 'LM' && itemGrade === 'HM')
-          ) {
-            throw new ConflictException({
-              code: 'HM_LM_MISMATCH',
-              message: `${reqGrade} request ${linkedRequest.requestId} cannot be linked to an ${itemGrade} DC line`,
-            });
+          if (itemLabel) {
+            if (v2Enabled && !gradesMatchExact(linkedRequest.productName, itemLabel)) {
+              const reqGrade = extractGradeTag(linkedRequest.productName) ?? 'no grade';
+              const itemGrade = extractGradeTag(itemLabel) ?? 'no grade';
+              throw new ConflictException({
+                code: 'HM_LM_MISMATCH',
+                message: `Grade mismatch: ${reqGrade} request ${linkedRequest.requestId} cannot be linked to ${itemGrade} DC line`,
+              });
+            }
+            if (!v2Enabled) {
+              const reqGrade = extractGradeTag(linkedRequest.productName);
+              const itemGrade = extractGradeTag(itemLabel);
+              if (
+                (reqGrade === 'HM' && itemGrade === 'LM') ||
+                (reqGrade === 'LM' && itemGrade === 'HM')
+              ) {
+                throw new ConflictException({
+                  code: 'HM_LM_MISMATCH',
+                  message: `${reqGrade} request ${linkedRequest.requestId} cannot be linked to an ${itemGrade} DC line`,
+                });
+              }
+            }
           }
         }
       }
@@ -350,7 +422,8 @@ export class DeliveryChallanService {
           .toUpperCase();
 
       const lockItems: ProductLockItemInput[] = [];
-      for (const itemDto of dto.items) {
+      for (let itemIndex = 0; itemIndex < dto.items.length; itemIndex++) {
+        const itemDto = dto.items[itemIndex];
         const targetScId = itemDto.scId || headerScId;
         let partNumber = itemDto.partNumber?.trim() || null;
         let partName = itemDto.partName?.trim() || null;
@@ -519,6 +592,7 @@ export class DeliveryChallanService {
           });
           }
         } else {
+          let resolvedRmItem: RmItem | null = null;
           if (targetScId && targetRmItemId) {
             const rmItem = await queryRunner.manager.findOne(RmItem, {
               where: [
@@ -528,6 +602,7 @@ export class DeliveryChallanService {
               ],
             });
             if (rmItem) {
+              resolvedRmItem = rmItem;
               partName = rmItem.partName || rmItem.material || partName;
             }
           }
@@ -543,6 +618,295 @@ export class DeliveryChallanService {
 
           if (!partName && sc) {
             partName = sc.productName;
+          }
+
+          // Load matching pending/part-raised Production requests once (when flags enabled)
+          let candidateReqs: VendorDcRequest[] = [];
+          if (vendorReqEnabled && v2Enabled && targetScId && sc) {
+            candidateReqs = await queryRunner.manager
+              .getRepository(VendorDcRequest)
+              .createQueryBuilder('r')
+              .leftJoinAndSelect('r.vendor', 'vendor')
+              .setLock('pessimistic_write', undefined, ['r'])
+              .where('r.status IN (:...statuses)', {
+                statuses: [VendorDcRequestStatus.PENDING, VendorDcRequestStatus.DC_RAISED],
+              })
+              .andWhere(
+                '(r.rm_sc_id = :scId OR (r.rm_sc_id IS NULL AND LOWER(TRIM(r.sc_number)) = LOWER(TRIM(:scNumber))))',
+                { scId: targetScId, scNumber: sc.scNumber },
+              )
+              .orderBy('r.created_at', 'ASC')
+              .getMany();
+
+            if (candidateReqs.length > 0) {
+              await loadExistingLinkedQty(candidateReqs.map((r) => r.requestId));
+            }
+          }
+
+          const baseName = (partName || '').trim();
+          const hasExistingGrade = Boolean(extractGradeTag(baseName));
+          const isRealSetLine = Boolean(resolvedRmItem?.isSet === true && !hasExistingGrade);
+
+          // Guard: if a pending Production request for this SC and base item has NO HM/LM,
+          // do NOT split — link it as a normal single item.
+          const baseMatchedReqs =
+            isRealSetLine && candidateReqs.length > 0
+              ? candidateReqs
+                  .filter((r) => getRemainingPendingForReq(r) > 0.0001)
+                  .filter((r) => baseProductMatch(baseName, r.productName))
+              : [];
+          const hasUnSplitPendingReq = baseMatchedReqs.some(
+            (r) => extractGradeTag(r.productName) === null,
+          );
+
+          const autoLinkSide = (
+            sideLabel: 'HM' | 'LM',
+            sideReqs: VendorDcRequest[],
+            sideQty: number,
+          ): VendorDcRequest | null => {
+            if (sideReqs.length === 0 || sideQty <= 0) return null;
+            let chosenReq: VendorDcRequest | null = null;
+            if (sideReqs.length === 1) {
+              chosenReq = sideReqs[0];
+            } else {
+              const byVendorAndQty = sideReqs.filter(
+                (r) =>
+                  r.vendorId === dto.vendorId &&
+                  Math.abs(sideQty - getRemainingPendingForReq(r)) <= 0.0001,
+              );
+              if (byVendorAndQty.length === 1) {
+                chosenReq = byVendorAndQty[0];
+              } else {
+                throw new ConflictException({
+                  code: 'OPERATION_SELECTION_REQUIRED',
+                  message: `Multiple pending Production requests match ${sc?.scNumber ?? ''} — ${baseName} ${sideLabel}. Please select which operation this ${sideLabel} part belongs to.`,
+                  manualItemIndex: itemIndex,
+                  scNumber: sc?.scNumber ?? '',
+                  productName: `${baseName} ${sideLabel}`,
+                  quantity: sideQty,
+                  candidates: sideReqs.map((r) => ({
+                    requestId: r.requestId,
+                    scNumber: r.scNumber,
+                    productName: r.productName,
+                    operationName: r.operationName,
+                    vendorId: r.vendorId,
+                    vendorName: r.vendor?.name ?? '',
+                    quantity: Number(r.quantity),
+                    pendingQty: getRemainingPendingForReq(r),
+                    qcMode: r.qcMode ?? null,
+                  })),
+                });
+              }
+            }
+
+            const pendingQty = getRemainingPendingForReq(chosenReq);
+            if (sideQty > pendingQty + 0.0001) {
+              const excess = roundDcQty(sideQty - pendingQty);
+              throw new BadRequestException({
+                code: 'QTY_EXCEEDS_REQUEST_PENDING',
+                message: `Quantity (${sideQty}) exceeds pending request quantity (${pendingQty}) for ${chosenReq.scNumber} — ${chosenReq.productName} (${chosenReq.operationName}). Please split into ${pendingQty} (linked) and ${excess} (separate line).`,
+              });
+            }
+
+            linkedRequestMap.set(chosenReq.requestId, chosenReq);
+            txAllocatedQtyMap.set(
+              chosenReq.requestId,
+              roundDcQty((txAllocatedQtyMap.get(chosenReq.requestId) ?? 0) + sideQty),
+            );
+            return chosenReq;
+          };
+
+          if (isRealSetLine && !hasUnSplitPendingReq) {
+            // Po picks: always split rmItem.isSet === true into HM & LM (except when guard applies)
+            const totalQty = Number(itemDto.quantityDispatched ?? 0);
+            if (
+              !Number.isFinite(totalQty) ||
+              totalQty <= 0 ||
+              Math.abs(totalQty - Math.round(totalQty)) > 0.0001
+            ) {
+              throw new BadRequestException({
+                code: 'SET_QTY_MUST_BE_INTEGER',
+                message: `Set item quantity (${totalQty}) must be a whole number (cannot split fractional pieces).`,
+              });
+            }
+            const intTotal = Math.round(totalQty);
+
+            const hmReqs = baseMatchedReqs.filter(
+              (r) => extractGradeTag(r.productName) === 'HM',
+            );
+            const lmReqs = baseMatchedReqs.filter(
+              (r) => extractGradeTag(r.productName) === 'LM',
+            );
+
+            const hmPending =
+              hmReqs.length === 1 ? roundDcQty(getRemainingPendingForReq(hmReqs[0])) : null;
+            const lmPending =
+              lmReqs.length === 1 ? roundDcQty(getRemainingPendingForReq(lmReqs[0])) : null;
+
+            const hasExplicitSplit =
+              itemDto.hmQty !== undefined &&
+              itemDto.hmQty !== null &&
+              itemDto.lmQty !== undefined &&
+              itemDto.lmQty !== null;
+
+            let hmQty: number;
+            let lmQty: number;
+
+            if (hasExplicitSplit) {
+              hmQty = Number(itemDto.hmQty);
+              lmQty = Number(itemDto.lmQty);
+              if (
+                !Number.isInteger(hmQty) ||
+                !Number.isInteger(lmQty) ||
+                hmQty < 0 ||
+                lmQty < 0 ||
+                hmQty + lmQty !== intTotal
+              ) {
+                throw new BadRequestException({
+                  code: 'INVALID_SET_SPLIT',
+                  message: `HM (${hmQty}) + LM (${lmQty}) must be whole numbers summing to ${intTotal}.`,
+                });
+              }
+            } else {
+              const half = Math.floor(intTotal / 2);
+              const remainder = intTotal % 2;
+
+              if (remainder === 1) {
+                throw new ConflictException({
+                  code: 'SET_SPLIT_REQUIRED',
+                  reason: 'ODD_QTY',
+                  message:
+                    intTotal === 1
+                      ? `Single piece of ${baseName}: choose HM or LM.`
+                      : `Total qty ${intTotal} splits as ${half} HM + ${half} LM. Choose HM or LM for the remaining 1 piece.`,
+                  manualItemIndex: itemIndex,
+                  scNumber: sc?.scNumber ?? '',
+                  productName: baseName,
+                  totalQty: intTotal,
+                  equalHalf: half,
+                  remainder: 1,
+                  suggestedHmQty: half + 1,
+                  suggestedLmQty: half,
+                  hmPendingQty: hmPending,
+                  lmPendingQty: lmPending,
+                });
+              }
+
+              const hmExceeds = hmPending !== null && half > hmPending + 0.0001;
+              const lmExceeds = lmPending !== null && half > lmPending + 0.0001;
+              if (hmExceeds || lmExceeds) {
+                let suggestedHm = hmPending !== null ? Math.floor(hmPending) : half;
+                let suggestedLm = lmPending !== null ? Math.floor(lmPending) : half;
+                if (hmPending !== null && lmPending !== null) {
+                  if (suggestedHm + suggestedLm >= intTotal) {
+                    if (hmExceeds && !lmExceeds) {
+                      suggestedLm = intTotal - suggestedHm;
+                    } else if (lmExceeds && !hmExceeds) {
+                      suggestedHm = intTotal - suggestedLm;
+                    }
+                  }
+                } else if (hmPending !== null && lmPending === null) {
+                  suggestedHm = Math.min(half, Math.floor(hmPending));
+                  suggestedLm = intTotal - suggestedHm;
+                } else if (lmPending !== null && hmPending === null) {
+                  suggestedLm = Math.min(half, Math.floor(lmPending));
+                  suggestedHm = intTotal - suggestedLm;
+                }
+
+                throw new ConflictException({
+                  code: 'SET_SPLIT_REQUIRED',
+                  reason: 'UNEQUAL_PENDING',
+                  message: `Equal split (${half} HM + ${half} LM) exceeds pending quantity (HM: ${hmPending ?? 'no request'}, LM: ${lmPending ?? 'no request'}). Enter HM and LM quantities.`,
+                  manualItemIndex: itemIndex,
+                  scNumber: sc?.scNumber ?? '',
+                  productName: baseName,
+                  totalQty: intTotal,
+                  equalHalf: half,
+                  remainder: 0,
+                  suggestedHmQty: suggestedHm,
+                  suggestedLmQty: suggestedLm,
+                  hmPendingQty: hmPending,
+                  lmPendingQty: lmPending,
+                });
+              }
+
+              hmQty = half;
+              lmQty = half;
+            }
+
+            const hmLinkedReq = autoLinkSide('HM', hmReqs, hmQty);
+            const lmLinkedReq = autoLinkSide('LM', lmReqs, lmQty);
+
+            const parts: Array<{ partName: string; qty: number; linkedReq: VendorDcRequest | null }> = [];
+            if (hmQty > 0) {
+              parts.push({ partName: `${baseName} HM`, qty: hmQty, linkedReq: hmLinkedReq });
+            }
+            if (lmQty > 0) {
+              parts.push({ partName: `${baseName} LM`, qty: lmQty, linkedReq: lmLinkedReq });
+            }
+            expandedSetPartsByItemIndex.set(itemIndex, parts);
+          } else if (vendorReqEnabled && v2Enabled && targetScId && sc && candidateReqs.length > 0) {
+            // Normal S2 auto-link (non-set item OR guarded set item with no HM/LM on pending request)
+            const matching = candidateReqs
+              .filter((r) => getRemainingPendingForReq(r) > 0.0001)
+              .filter((r) =>
+                hasUnSplitPendingReq
+                  ? extractGradeTag(r.productName) === null && baseProductMatch(baseName, r.productName)
+                  : productsMatchForAutoLink(partName, r.productName),
+              );
+
+            if (matching.length > 0) {
+              const itemQty = roundDcQty(Number(itemDto.quantityDispatched ?? 0));
+              let chosenReq: VendorDcRequest | null = null;
+              if (matching.length === 1) {
+                chosenReq = matching[0];
+              } else {
+                const byVendorAndQty = matching.filter(
+                  (r) =>
+                    r.vendorId === dto.vendorId &&
+                    Math.abs(itemQty - getRemainingPendingForReq(r)) <= 0.0001,
+                );
+                if (byVendorAndQty.length === 1) {
+                  chosenReq = byVendorAndQty[0];
+                } else {
+                  throw new ConflictException({
+                    code: 'OPERATION_SELECTION_REQUIRED',
+                    message: `Multiple pending Production requests match ${sc.scNumber} — ${partName || 'item'}. Please select which operation this line belongs to.`,
+                    manualItemIndex: itemIndex,
+                    scNumber: sc.scNumber,
+                    productName: partName,
+                    quantity: itemQty,
+                    candidates: matching.map((r) => ({
+                      requestId: r.requestId,
+                      scNumber: r.scNumber,
+                      productName: r.productName,
+                      operationName: r.operationName,
+                      vendorId: r.vendorId,
+                      vendorName: r.vendor?.name ?? '',
+                      quantity: Number(r.quantity),
+                      pendingQty: getRemainingPendingForReq(r),
+                      qcMode: r.qcMode ?? null,
+                    })),
+                  });
+                }
+              }
+
+              const pendingQty = getRemainingPendingForReq(chosenReq);
+              if (itemQty > pendingQty + 0.0001) {
+                const excess = roundDcQty(itemQty - pendingQty);
+                throw new BadRequestException({
+                  code: 'QTY_EXCEEDS_REQUEST_PENDING',
+                  message: `Quantity (${itemQty}) exceeds pending request quantity (${pendingQty}) for ${chosenReq.scNumber} — ${chosenReq.productName} (${chosenReq.operationName}). Please split into ${pendingQty} (linked) and ${excess} (separate line).`,
+                });
+              }
+
+              autoLinkedByItemIndex.set(itemIndex, chosenReq);
+              linkedRequestMap.set(chosenReq.requestId, chosenReq);
+              txAllocatedQtyMap.set(
+                chosenReq.requestId,
+                roundDcQty((txAllocatedQtyMap.get(chosenReq.requestId) ?? 0) + itemQty),
+              );
+            }
           }
         }
 
@@ -582,7 +946,8 @@ export class DeliveryChallanService {
       // CRITICAL ARCHITECTURE RULE: DC Type 1 (Process Outward) represents internal WIP.
       // It must NEVER touch stock_balances or stock_transactions (no double-deduction).
       // Instead, record running movement liabilities in dc_movements per (SC, product).
-      for (const itemDto of dto.items) {
+      for (let itemIndex = 0; itemIndex < dto.items.length; itemIndex++) {
+        const itemDto = dto.items[itemIndex];
         const quantityToDispatch = Number(itemDto.quantityDispatched ?? 0);
         const targetScId = itemDto.scId || headerScId;
 
@@ -606,12 +971,15 @@ export class DeliveryChallanService {
           }
         }
 
-        const linkedRequest = itemDto.requestId
-          ? linkedRequestMap.get(itemDto.requestId) ?? null
+        const autoLinkedRequest = autoLinkedByItemIndex.get(itemIndex) ?? null;
+        const effectiveRequestId = itemDto.requestId ?? autoLinkedRequest?.requestId ?? null;
+        const linkedRequest = effectiveRequestId
+          ? linkedRequestMap.get(effectiveRequestId) ?? null
           : null;
-        const resolvedLinked = linkedRequest
-          ? resolvedLinkedByRequestId.get(linkedRequest.requestId) ?? null
-          : null;
+        const resolvedLinked =
+          linkedRequest && !autoLinkedRequest
+            ? resolvedLinkedByRequestId.get(linkedRequest.requestId) ?? null
+            : null;
 
         let resolvedProductId: string | null = itemDto.productId ?? null;
         if (resolvedLinked) {
@@ -646,6 +1014,75 @@ export class DeliveryChallanService {
           }
         }
 
+        const expandedParts = expandedSetPartsByItemIndex.get(itemIndex);
+        if (expandedParts && expandedParts.length > 0) {
+          let dispatchedProductId: string | null | undefined = resolvedProductId;
+          if (!dispatchedProductId && targetScId && targetRmItemId) {
+            const rmItem = await queryRunner.manager.findOne(RmItem, {
+              where: [
+                { id: targetRmItemId },
+                { scId: targetScId, mappedProductId: targetRmItemId },
+              ],
+            });
+            if (rmItem && rmItem.mappedProductId) {
+              dispatchedProductId = rmItem.mappedProductId;
+            }
+          }
+
+          for (const part of expandedParts) {
+            const dcItem = queryRunner.manager.create(DeliveryChallanItem, {
+              challanId: savedChallan.id,
+              productId: resolvedProductId,
+              binId: itemDto.binId ?? null,
+              scId: targetScId ?? null,
+              processId: (itemDto.processId || headerProcessId) ?? null,
+              processName:
+                itemDto.processName ||
+                part.linkedReq?.operationName ||
+                resolvedProcessName ||
+                null,
+              batchNumber: itemDto.batchNumber ?? null,
+              description: itemDto.description ?? null,
+              partNumber: partNumber ?? null,
+              partName: part.partName,
+              quantityDispatched: part.qty,
+              initialExpectedQty: part.qty,
+              expectedReturnQty: part.qty,
+              quantityReturned: 0,
+              requestId: part.linkedReq?.requestId ?? null,
+            } as any);
+            const savedDcItem = await queryRunner.manager.save(dcItem);
+
+            if (part.linkedReq) {
+              part.linkedReq.status = VendorDcRequestStatus.DC_RAISED;
+              if (!part.linkedReq.dcId) part.linkedReq.dcId = savedChallan.id;
+              if (!part.linkedReq.dcItemId) part.linkedReq.dcItemId = savedDcItem.id;
+              if (!part.linkedReq.dcNumber) part.linkedReq.dcNumber = savedChallan.challanNumber;
+              if (!part.linkedReq.dcRaisedAt) part.linkedReq.dcRaisedAt = new Date();
+              if (!part.linkedReq.rmScId && targetScId) {
+                part.linkedReq.rmScId = targetScId;
+              }
+              await queryRunner.manager.getRepository(VendorDcRequest).save(part.linkedReq);
+            }
+
+            if (targetScId && dispatchedProductId) {
+              const movement = queryRunner.manager.create(DcMovement, {
+                challanId: savedChallan.id,
+                challanItemId: savedDcItem.id,
+                scId: targetScId,
+                processId: (itemDto.processId || headerProcessId) ?? null,
+                dispatchedProductId,
+                dispatchedQty: part.qty,
+                returnedProductId: null,
+                returnedQty: 0,
+                status: DcMovementStatus.DISPATCHED,
+              } as any);
+              await queryRunner.manager.save(movement);
+            }
+          }
+          continue;
+        }
+
         // Create DC item
         const dcItem = queryRunner.manager.create(DeliveryChallanItem, {
           challanId: savedChallan.id,
@@ -666,16 +1103,16 @@ export class DeliveryChallanService {
           initialExpectedQty: quantityToDispatch,
           expectedReturnQty: quantityToDispatch,
           quantityReturned: 0,
-          requestId: itemDto.requestId ?? null,
+          requestId: effectiveRequestId,
         } as any);
         const savedDcItem = await queryRunner.manager.save(dcItem);
 
         if (linkedRequest) {
           linkedRequest.status = VendorDcRequestStatus.DC_RAISED;
-          linkedRequest.dcId = savedChallan.id;
-          linkedRequest.dcItemId = savedDcItem.id;
-          linkedRequest.dcNumber = savedChallan.challanNumber;
-          linkedRequest.dcRaisedAt = new Date();
+          if (!linkedRequest.dcId) linkedRequest.dcId = savedChallan.id;
+          if (!linkedRequest.dcItemId) linkedRequest.dcItemId = savedDcItem.id;
+          if (!linkedRequest.dcNumber) linkedRequest.dcNumber = savedChallan.challanNumber;
+          if (!linkedRequest.dcRaisedAt) linkedRequest.dcRaisedAt = new Date();
           if (!linkedRequest.rmScId && targetScId) {
             linkedRequest.rmScId = targetScId;
           }
@@ -2493,6 +2930,8 @@ export class DeliveryChallanService {
           description: item.description ?? null,
         };
       });
+      // Collapse HM/LM set lines into one display line (no HM/LM, total qty in NOS) for DC print only
+      lineItems = collapseSetDisplayLines(lineItems);
     }
 
     // ─── Groups (Type 1 only) ─────────────────────────────────────────────────
@@ -4622,32 +5061,19 @@ export class DeliveryChallanService {
         await stockTxRepo.remove(tx);
       }
 
-      // 2. Revert any linked vendor DC requests back to PENDING
-      const linkedRequestIds = (dc.items ?? [])
-        .map((i) => i.requestId)
-        .filter((rid): rid is string => Boolean(rid));
-      const vdrRepo = queryRunner.manager.getRepository(VendorDcRequest);
-      if (linkedRequestIds.length > 0) {
-        await vdrRepo.update(
-          { requestId: In(linkedRequestIds) },
-          {
-            status: VendorDcRequestStatus.PENDING,
-            dcId: null,
-            dcItemId: null,
-            dcNumber: null,
-            dcRaisedAt: null,
-          },
-        );
-      }
-      await vdrRepo.update(
-        { dcId: id },
-        {
-          status: VendorDcRequestStatus.PENDING,
-          dcId: null,
-          dcItemId: null,
-          dcNumber: null,
-          dcRaisedAt: null,
-        },
+      // 2. Gather affected vendor DC requests before removing items
+      const linkedRequestIds = Array.from(
+        new Set([
+          ...(dc.items ?? [])
+            .map((i) => i.requestId)
+            .filter((rid): rid is string => Boolean(rid)),
+          ...(
+            await queryRunner.manager.getRepository(VendorDcRequest).find({
+              where: { dcId: id },
+              select: { requestId: true },
+            })
+          ).map((r) => r.requestId),
+        ]),
       );
 
       // 3. Remove child records and challan
@@ -4656,6 +5082,41 @@ export class DeliveryChallanService {
       await queryRunner.manager.delete(DcReworkItem, { sourceDcId: id });
       await queryRunner.manager.delete(DeliveryChallanItem, { challanId: id });
       await queryRunner.manager.delete(DeliveryChallan, { id });
+
+      // 4. Re-sync affected vendor DC requests (stay DC_RAISED if other lines remain)
+      if (linkedRequestIds.length > 0) {
+        const vdrRepo = queryRunner.manager.getRepository(VendorDcRequest);
+        for (const reqId of linkedRequestIds) {
+          const remaining = await queryRunner.manager.getRepository(DeliveryChallanItem).find({
+            where: { requestId: reqId },
+            relations: { challan: true },
+            order: { createdAt: 'ASC', id: 'ASC' },
+          });
+          if (remaining.length > 0) {
+            const first = remaining[0];
+            await vdrRepo.update(
+              { requestId: reqId },
+              {
+                status: VendorDcRequestStatus.DC_RAISED,
+                dcId: first.challanId,
+                dcItemId: first.id,
+                dcNumber: first.challan?.challanNumber ?? null,
+              },
+            );
+          } else {
+            await vdrRepo.update(
+              { requestId: reqId },
+              {
+                status: VendorDcRequestStatus.PENDING,
+                dcId: null,
+                dcItemId: null,
+                dcNumber: null,
+                dcRaisedAt: null,
+              },
+            );
+          }
+        }
+      }
 
       await queryRunner.commitTransaction();
 
@@ -4789,33 +5250,55 @@ export class DeliveryChallanService {
         }
       }
 
-      if (item.requestId) {
-        await queryRunner.manager.getRepository(VendorDcRequest).update(
-          { requestId: item.requestId },
-          {
-            status: VendorDcRequestStatus.PENDING,
-            dcId: null,
-            dcItemId: null,
-            dcNumber: null,
-            dcRaisedAt: null,
-          },
-        );
-      } else {
-        await queryRunner.manager.getRepository(VendorDcRequest).update(
-          { dcItemId: itemId },
-          {
-            status: VendorDcRequestStatus.PENDING,
-            dcId: null,
-            dcItemId: null,
-            dcNumber: null,
-            dcRaisedAt: null,
-          },
-        );
-      }
+      const affectedRequestIds = Array.from(
+        new Set([
+          ...(item.requestId ? [item.requestId] : []),
+          ...(
+            await queryRunner.manager.getRepository(VendorDcRequest).find({
+              where: { dcItemId: itemId },
+              select: { requestId: true },
+            })
+          ).map((r) => r.requestId),
+        ]),
+      );
 
       await queryRunner.manager.delete(DcMovement, { challanItemId: itemId });
       await queryRunner.manager.delete(DcQcInspection, { challanItemId: itemId });
       await queryRunner.manager.delete(DeliveryChallanItem, { id: itemId });
+
+      if (affectedRequestIds.length > 0) {
+        const vdrRepo = queryRunner.manager.getRepository(VendorDcRequest);
+        for (const reqId of affectedRequestIds) {
+          const remaining = await queryRunner.manager.getRepository(DeliveryChallanItem).find({
+            where: { requestId: reqId },
+            relations: { challan: true },
+            order: { createdAt: 'ASC', id: 'ASC' },
+          });
+          if (remaining.length > 0) {
+            const first = remaining[0];
+            await vdrRepo.update(
+              { requestId: reqId },
+              {
+                status: VendorDcRequestStatus.DC_RAISED,
+                dcId: first.challanId,
+                dcItemId: first.id,
+                dcNumber: first.challan?.challanNumber ?? null,
+              },
+            );
+          } else {
+            await vdrRepo.update(
+              { requestId: reqId },
+              {
+                status: VendorDcRequestStatus.PENDING,
+                dcId: null,
+                dcItemId: null,
+                dcNumber: null,
+                dcRaisedAt: null,
+              },
+            );
+          }
+        }
+      }
 
       await queryRunner.commitTransaction();
 

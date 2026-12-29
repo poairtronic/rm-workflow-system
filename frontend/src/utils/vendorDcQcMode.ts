@@ -26,3 +26,86 @@ export function getDcQcActionState(
   const allProduction = pendingItems.every((item) => isProductionQcMode(item.qcMode));
   return allProduction ? 'DO_QC_IN_PRODUCTION' : 'INSPECT_QC';
 }
+
+export function extractGradeTag(value?: string | null): 'HM' | 'LM' | null {
+  const upper = String(value ?? '').toUpperCase();
+  const hasHm = /\bHM\b/.test(upper);
+  const hasLm = /\bLM\b/.test(upper);
+  if (hasHm && !hasLm) return 'HM';
+  if (hasLm && !hasHm) return 'LM';
+  return null;
+}
+
+export function stripGradeTag(value?: string | null): string {
+  const raw = String(value ?? '').trim();
+  if (!raw || !extractGradeTag(raw)) return raw;
+  return raw
+    .replace(/(?:^|[\s\-_,/]+)\b(?:HM|LM)\b(?=[\s\-_,/]*$|\s)/gi, ' ')
+    .replace(/[\s\-_,/]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Collapses HM/LM items for read-only DC view / custody board display only.
+ * Never used for inward or RM QC screens.
+ */
+export function collapseSetItemsForDisplay(items: any[]): any[] {
+  const result: any[] = [];
+  const groupIdx = new Map<string, number>();
+
+  for (const item of items || []) {
+    const label = item.poPartLabel || item.partName || item.product?.name || '';
+    const grade = extractGradeTag(label);
+    if (!grade) {
+      result.push(item);
+      continue;
+    }
+    const baseName = stripGradeTag(label);
+    const scKey = String(item.scId || item.sc?.scNumber || '').trim().toUpperCase();
+    const procKey = String(item.processName || '').trim().toUpperCase();
+    const baseKey = baseName.replace(/\s+/g, ' ').toUpperCase();
+    const key = `${scKey}|${procKey}|${baseKey}`;
+    const existingPos = groupIdx.get(key);
+
+    if (existingPos === undefined) {
+      groupIdx.set(key, result.length);
+      result.push({
+        ...item,
+        partName: baseName,
+        poPartLabel: item.poPartLabel ? stripGradeTag(item.poPartLabel) : item.poPartLabel,
+        __displayUom: 'NOS',
+      });
+    } else {
+      const target = result[existingPos];
+      const nextDisp = Number(
+        (Number(target.quantityDispatched ?? target.quantity ?? 0) +
+          Number(item.quantityDispatched ?? item.quantity ?? 0)).toFixed(3),
+      );
+      const nextPassed = Number(
+        (Number(target.qcPassedQty ?? 0) + Number(item.qcPassedQty ?? 0)).toFixed(3),
+      );
+      const nextRejected = Number(
+        (Number(target.qcRejectedQty ?? 0) + Number(item.qcRejectedQty ?? 0)).toFixed(3),
+      );
+      const nextPending = Number(
+        (Number(target.qcPendingQty ?? 0) + Number(item.qcPendingQty ?? 0)).toFixed(3),
+      );
+      const nextReturned = Number(
+        (Number(target.quantityReturned ?? 0) + Number(item.quantityReturned ?? 0)).toFixed(3),
+      );
+      result[existingPos] = {
+        ...target,
+        quantityDispatched: nextDisp,
+        quantity: nextDisp,
+        qcPassedQty: nextPassed,
+        qcRejectedQty: nextRejected,
+        qcPendingQty: nextPending,
+        quantityReturned: nextReturned,
+        __displayUom: 'NOS',
+      };
+    }
+  }
+
+  return result;
+}

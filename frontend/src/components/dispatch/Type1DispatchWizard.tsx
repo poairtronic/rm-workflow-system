@@ -210,23 +210,45 @@ export function Type1DispatchWizard() {
   // Selected Production requests (keyed by requestId)
   const [selectedRequests, setSelectedRequests] = useState<Record<string, SelectedRequestState>>({});
 
-  // Manual line duplicate / link suggestion modal (D4)
-  const [manualDupWarning, setManualDupWarning] = useState<{
-    groups: Array<{
-      manualItemIdx: number;
-      manualLabel: string;
-      hasGradeTag: boolean;
-      candidates: Array<{
-        req: PendingVendorDcRequest;
-        vendorMatch: boolean;
-        qtyMatch: boolean;
-        exactProductMatch: boolean;
-        eligible: boolean;
-      }>;
+  // Ambiguous auto-link operation picker (shown only when backend returns OPERATION_SELECTION_REQUIRED)
+  const [opPickerState, setOpPickerState] = useState<{
+    message: string;
+    manualItemIndex: number;
+    scNumber: string;
+    productName: string | null;
+    quantity: number;
+    candidates: Array<{
+      requestId: string;
+      scNumber: string;
+      productName: string;
+      operationName: string;
+      vendorId: string;
+      vendorName: string;
+      quantity: number;
+      pendingQty: number;
+      qcMode: string | null;
     }>;
     payload: any;
   } | null>(null);
-  const [modalLinkChoices, setModalLinkChoices] = useState<Record<number, string>>({});
+  const [opPickerChoice, setOpPickerChoice] = useState('');
+  const [setSplitState, setSetSplitState] = useState<{
+    reason: 'ODD_QTY' | 'UNEQUAL_PENDING';
+    message: string;
+    manualItemIndex: number;
+    scNumber: string;
+    productName: string;
+    totalQty: number;
+    equalHalf: number;
+    remainder: number;
+    suggestedHmQty: number;
+    suggestedLmQty: number;
+    hmPendingQty: number | null;
+    lmPendingQty: number | null;
+    payload: any;
+  } | null>(null);
+  const [splitHmInput, setSplitHmInput] = useState('');
+  const [splitLmInput, setSplitLmInput] = useState('');
+  const [lastSubmittedPayload, setLastSubmittedPayload] = useState<any | null>(null);
 
   // Product-level Lock Modal state
   const [lockConflicts, setLockConflicts] = useState<ProductLockConflict[]>([]);
@@ -245,18 +267,6 @@ export function Type1DispatchWizard() {
   });
   const vendorRequestsEnabled =
     vrFlagStatus?.enabled === true && vrFlagStatus?.vendorDcV2Enabled === true;
-
-  const { data: allPendingRequests = [] } = useQuery<PendingVendorDcRequest[]>({
-    queryKey: ['vendor-dc-requests', 'PENDING', 'ALL_VENDORS'],
-    queryFn: async () =>
-      unwrapList(
-        await api.get<PendingVendorDcRequest[]>(
-          '/api/vendor-dc-requests?status=PENDING',
-        ),
-      ),
-    enabled: vendorRequestsEnabled,
-    staleTime: 10000,
-  });
 
   const { data: pendingRequests = [], isLoading: pendingLoading } = useQuery<PendingVendorDcRequest[]>({
     queryKey: ['vendor-dc-requests', 'PENDING', vendorId],
@@ -484,19 +494,64 @@ export function Type1DispatchWizard() {
       queryClient.invalidateQueries({ queryKey: ['vendor-dc-requests'] });
       queryClient.invalidateQueries({ queryKey: ['vendor-dc-requests-pending-count'] });
       setSelectedRequests({});
-      setManualDupWarning(null);
+      setOpPickerState(null);
+      setOpPickerChoice('');
+      setSetSplitState(null);
+      setLastSubmittedPayload(null);
       const dcNum = res.challanNumber || res.dcNumber || 'DC';
       toast.success(`Delivery Challan ${dcNum} locked successfully!`);
       setGeneratedDc(res);
     },
     onError: (error: any) => {
       const errorData = error.response?.data;
-      const lockError =
-        errorData?.error?.code === 'DC_PRODUCT_LOCKED'
-          ? errorData.error
-          : errorData?.code === 'DC_PRODUCT_LOCKED'
-          ? errorData
-          : null;
+      const errObj = errorData?.error?.code ? errorData.error : errorData;
+
+      if (
+        errObj?.code === 'SET_SPLIT_REQUIRED' &&
+        lastSubmittedPayload
+      ) {
+        const sHm = Number(errObj.suggestedHmQty ?? errObj.equalHalf ?? 0);
+        const sLm = Number(errObj.suggestedLmQty ?? errObj.equalHalf ?? 0);
+        setSplitHmInput(String(sHm));
+        setSplitLmInput(String(sLm));
+        setSetSplitState({
+          reason: errObj.reason === 'UNEQUAL_PENDING' ? 'UNEQUAL_PENDING' : 'ODD_QTY',
+          message: errObj.message || 'Please choose HM and LM quantities for this set item.',
+          manualItemIndex: Number(errObj.manualItemIndex ?? 0),
+          scNumber: errObj.scNumber || '',
+          productName: errObj.productName || '',
+          totalQty: Number(errObj.totalQty ?? 0),
+          equalHalf: Number(errObj.equalHalf ?? 0),
+          remainder: Number(errObj.remainder ?? 0),
+          suggestedHmQty: sHm,
+          suggestedLmQty: sLm,
+          hmPendingQty: errObj.hmPendingQty ?? null,
+          lmPendingQty: errObj.lmPendingQty ?? null,
+          payload: lastSubmittedPayload,
+        });
+        return;
+      }
+
+      if (
+        errObj?.code === 'OPERATION_SELECTION_REQUIRED' &&
+        Array.isArray(errObj.candidates) &&
+        errObj.candidates.length > 0 &&
+        lastSubmittedPayload
+      ) {
+        setOpPickerChoice('');
+        setOpPickerState({
+          message: errObj.message || 'Multiple matching requests found. Please select which operation this line belongs to.',
+          manualItemIndex: Number(errObj.manualItemIndex ?? 0),
+          scNumber: errObj.scNumber || '',
+          productName: errObj.productName ?? null,
+          quantity: Number(errObj.quantity ?? 0),
+          candidates: errObj.candidates,
+          payload: lastSubmittedPayload,
+        });
+        return;
+      }
+
+      const lockError = errObj?.code === 'DC_PRODUCT_LOCKED' ? errObj : null;
 
       if (lockError && Array.isArray(lockError.conflicts) && lockError.conflicts.length > 0) {
         setLockConflicts(lockError.conflicts);
@@ -601,114 +656,7 @@ export function Type1DispatchWizard() {
       items: [...linkedItems, ...manualItems],
     };
 
-    // D4: Suggest pending requests matching any manual line (same SC + fuzzy product, HM/LM excluded).
-    // Never auto-select or auto-link; "Link & Submit DC" allowed only when vendor AND qty match.
-    const suggestionPool = allPendingRequests.filter(
-      (req) => !selectedRequests[req.requestId],
-    );
-    if (vendorRequestsEnabled && suggestionPool.length > 0 && manualItems.length > 0) {
-      const extractGrade = (s?: string | null): 'HM' | 'LM' | null => {
-        const up = (s || '').toUpperCase();
-        const hasHm = /\bHM\b/.test(up);
-        const hasLm = /\bLM\b/.test(up);
-        if (hasHm && !hasLm) return 'HM';
-        if (hasLm && !hasHm) return 'LM';
-        return null;
-      };
-      const isFuzzyProdMatch = (a?: string | null, b?: string | null): boolean => {
-        const na = normIgnoreCaseSpaces(a);
-        const nb = normIgnoreCaseSpaces(b);
-        if (!na || !nb) return false;
-        const ga = extractGrade(na);
-        const gb = extractGrade(nb);
-        if ((ga === 'HM' && gb === 'LM') || (ga === 'LM' && gb === 'HM')) {
-          return false;
-        }
-        if (na === nb) return true;
-        if (na.includes(nb) || nb.includes(na)) return true;
-        const tokA = na.split(/[^A-Z0-9.]+/).filter((t) => t.length >= 2);
-        const tokB = nb.split(/[^A-Z0-9.]+/).filter((t) => t.length >= 2);
-        if (tokA.length === 0 || tokB.length === 0) return false;
-        const [shorter, longer] = tokA.length <= tokB.length ? [tokA, new Set(tokB)] : [tokB, new Set(tokA)];
-        return shorter.every((t) => longer.has(t));
-      };
-
-      const groups: Array<{
-        manualItemIdx: number;
-        manualLabel: string;
-        hasGradeTag: boolean;
-        candidates: Array<{
-          req: PendingVendorDcRequest;
-          vendorMatch: boolean;
-          qtyMatch: boolean;
-          exactProductMatch: boolean;
-          eligible: boolean;
-        }>;
-      }> = [];
-
-      manualItems.forEach((mItem: any, manualItemIdx: number) => {
-        const manualSc = (scList as any[])?.find((s: any) => s.id === mItem.scId);
-        const manualRm = mItem.rmItemId
-          ? ((manualSc?.rmRequest?.items as any[]) || []).find((r: any) => r.id === mItem.rmItemId)
-          : null;
-        const manualProdName = mItem.partName || '';
-        const manualMatName = manualRm?.material || '';
-        const hasGradeTag = Boolean(extractGrade(manualProdName) || extractGrade(manualMatName));
-
-        const candidates: Array<{
-          req: PendingVendorDcRequest;
-          vendorMatch: boolean;
-          qtyMatch: boolean;
-          exactProductMatch: boolean;
-          eligible: boolean;
-        }> = [];
-
-        for (const req of suggestionPool) {
-          const sameSc =
-            (req.rmScId && req.rmScId === mItem.scId) ||
-            (!req.rmScId &&
-              normIgnoreCaseSpaces(req.scNumber) === normIgnoreCaseSpaces(manualSc?.scNumber));
-          if (!sameSc) continue;
-
-          const prodMatched =
-            isFuzzyProdMatch(manualProdName, req.productName) ||
-            (manualMatName ? isFuzzyProdMatch(manualMatName, req.productName) : false);
-          if (!prodMatched) continue;
-
-          const vendorMatch = req.vendorId === data.vendorId;
-          const qtyMatch = Math.abs(Number(req.quantity) - Number(mItem.quantityDispatched)) <= 0.0001;
-          const exactProductMatch =
-            normIgnoreCaseSpaces(manualProdName) === normIgnoreCaseSpaces(req.productName) ||
-            (Boolean(manualMatName) &&
-              normIgnoreCaseSpaces(manualMatName) === normIgnoreCaseSpaces(req.productName));
-
-          candidates.push({
-            req,
-            vendorMatch,
-            qtyMatch,
-            exactProductMatch,
-            eligible: vendorMatch && qtyMatch,
-          });
-        }
-
-        if (candidates.length > 0) {
-          candidates.sort((a, b) => Number(b.eligible) - Number(a.eligible));
-          groups.push({
-            manualItemIdx,
-            manualLabel: `${manualSc?.scNumber || mItem.partNumber || 'SC'} — ${mItem.partName || 'Item'} (Qty ${mItem.quantityDispatched})`,
-            hasGradeTag,
-            candidates,
-          });
-        }
-      });
-
-      if (groups.length > 0) {
-        setModalLinkChoices({});
-        setManualDupWarning({ groups, payload });
-        return;
-      }
-    }
-
+    setLastSubmittedPayload(payload);
     createDcMutation.mutate(payload);
   };
 
@@ -1349,190 +1297,234 @@ export function Type1DispatchWizard() {
         </form>
       </FormProvider>
 
-      {/* Manual line matches pending Production request confirmation modal (D4) */}
-      {manualDupWarning && (() => {
-        const linkedOffset = manualDupWarning.payload.items.findIndex((it: any) => !it.requestId);
-        const chosenIds = Object.values(modalLinkChoices).filter(Boolean);
-        const hasDuplicateChoice = new Set(chosenIds).size !== chosenIds.length;
-        const canLinkSubmit = chosenIds.length > 0 && !hasDuplicateChoice;
+      {/* Set split modal (ODD_QTY or UNEQUAL_PENDING — never printed) */}
+      {setSplitState && (() => {
+        const hmNum = Number(splitHmInput);
+        const lmNum = Number(splitLmInput);
+        const customValid =
+          Number.isInteger(hmNum) &&
+          Number.isInteger(lmNum) &&
+          hmNum >= 0 &&
+          lmNum >= 0 &&
+          hmNum + lmNum === setSplitState.totalQty;
+
+        const submitSplit = (hmQty: number, lmQty: number) => {
+          const base = setSplitState.payload;
+          const nextItems = base.items.map((it: any, idx: number) =>
+            idx === setSplitState.manualItemIndex ? { ...it, hmQty, lmQty } : it,
+          );
+          const nextPayload = { ...base, items: nextItems };
+          setSetSplitState(null);
+          setLastSubmittedPayload(nextPayload);
+          createDcMutation.mutate(nextPayload);
+        };
 
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="bg-white border border-amber-200 rounded-xl shadow-2xl w-full max-w-2xl p-5 space-y-4">
+            <div className="bg-white border border-indigo-200 rounded-xl shadow-2xl w-full max-w-lg p-5 space-y-4">
               <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <AlertTriangle className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
                 <div>
                   <h3 className="text-base font-semibold text-slate-900">
-                    Manual line matches pending Production request(s)
+                    {setSplitState.reason === 'ODD_QTY'
+                      ? 'Choose HM or LM for Remaining Piece'
+                      : 'Enter HM and LM Quantities'}
                   </h3>
-                  <p className="text-xs text-slate-600 mt-1">
-                    Select a matching request to link it (only allowed when <strong>vendor and quantity match</strong>), or keep the line manual (RM-only). Nothing is linked automatically.
+                  <p className="text-xs text-slate-600 mt-1">{setSplitState.message}</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    This choice is used only for internal linking &amp; QC — it is never printed on the DC.
                   </p>
                 </div>
               </div>
 
-              <div className="space-y-3 max-h-80 overflow-y-auto text-xs">
-                {manualDupWarning.groups.map((grp) => {
-                  const chosenId = modalLinkChoices[grp.manualItemIdx] || '';
-                  const eligibleCount = grp.candidates.filter((c) => c.eligible).length;
-                  return (
-                    <div
-                      key={grp.manualItemIdx}
-                      className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 space-y-2"
-                    >
-                      <div className="font-semibold text-amber-950">
-                        Manual: {grp.manualLabel}
-                      </div>
-                      {!grp.hasGradeTag && grp.candidates.length > 1 && (
-                        <p className="text-[11px] font-semibold text-amber-800">
-                          This line has no HM/LM suffix and multiple requests match — choose explicitly if linking.
-                        </p>
-                      )}
-                      <div className="space-y-1.5">
-                        {grp.candidates.map(({ req, vendorMatch, qtyMatch, exactProductMatch, eligible }) => {
-                          const isSelected = chosenId === req.requestId;
-                          return (
-                            <label
-                              key={req.requestId}
-                              className={`flex items-start gap-2.5 p-2.5 rounded border ${
-                                eligible
-                                  ? isSelected
-                                    ? 'bg-indigo-50 border-indigo-400 cursor-pointer'
-                                    : 'bg-white border-amber-200 hover:bg-slate-50 cursor-pointer'
-                                  : 'bg-slate-50 border-slate-200 opacity-80 cursor-not-allowed'
-                              }`}
-                            >
-                              {eligible ? (
-                                <input
-                                  type="radio"
-                                  name={`manual-link-${grp.manualItemIdx}`}
-                                  checked={isSelected}
-                                  onChange={() =>
-                                    setModalLinkChoices((prev) => ({
-                                      ...prev,
-                                      [grp.manualItemIdx]: req.requestId,
-                                    }))
-                                  }
-                                  className="mt-0.5"
-                                />
-                              ) : (
-                                <span className="mt-0.5 px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[10px] font-semibold shrink-0">
-                                  Info only
-                                </span>
-                              )}
-                              <div className="flex-1 space-y-0.5">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-mono font-bold text-slate-900">{req.scNumber}</span>
-                                  <span className="font-semibold text-slate-800">{req.productName}</span>
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px]">
-                                    {req.operationName}
-                                  </span>
-                                  <span className="font-mono text-[10px] font-bold text-blue-700">
-                                    Qty: {Number(req.quantity)}
-                                  </span>
-                                  <span className="text-[10px] text-slate-600">
-                                    Vendor: {req.vendorName}
-                                  </span>
-                                  <span className="font-mono text-[10px] text-slate-400" title={req.requestId}>
-                                    {req.requestId.slice(0, 8)}...
-                                  </span>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-2 text-[10px]">
-                                  {eligible && !exactProductMatch && (
-                                    <span className="text-amber-800 font-semibold">
-                                      Product name differs — verify before linking
-                                    </span>
-                                  )}
-                                  {!vendorMatch && (
-                                    <span className="text-rose-700 font-semibold">
-                                      Different vendor (cannot link)
-                                    </span>
-                                  )}
-                                  {!qtyMatch && (
-                                    <span className="text-rose-700 font-semibold">
-                                      Qty mismatch (cannot link)
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </label>
-                          );
-                        })}
-                      </div>
-                      {eligibleCount > 0 && chosenId && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setModalLinkChoices((prev) => {
-                              const next = { ...prev };
-                              delete next[grp.manualItemIdx];
-                              return next;
-                            })
-                          }
-                          className="text-[11px] text-slate-600 underline cursor-pointer"
-                        >
-                          Clear selection (keep this line manual)
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
+                <div>
+                  Set: <strong className="font-mono">{setSplitState.scNumber}</strong> — <strong>{setSplitState.productName}</strong> (Total: <strong>{setSplitState.totalQty} NOS</strong>)
+                </div>
+                {(setSplitState.hmPendingQty !== null || setSplitState.lmPendingQty !== null) && (
+                  <div className="text-[11px] text-slate-600">
+                    Pending Requests — HM: <strong>{setSplitState.hmPendingQty ?? 'None'}</strong> | LM: <strong>{setSplitState.lmPendingQty ?? 'None'}</strong>
+                  </div>
+                )}
               </div>
 
-              {hasDuplicateChoice && (
-                <p className="text-xs font-semibold text-rose-700">
-                  Each Production request can only be linked to one DC line.
-                </p>
+              {setSplitState.reason === 'ODD_QTY' ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    disabled={createDcMutation.isPending}
+                    onClick={() => submitSplit(setSplitState.equalHalf + 1, setSplitState.equalHalf)}
+                    className="p-3 rounded-lg border-2 border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-sm font-semibold cursor-pointer"
+                  >
+                    HM
+                    <div className="text-[11px] font-normal text-indigo-700 mt-0.5">
+                      {setSplitState.equalHalf + 1} HM + {setSplitState.equalHalf} LM
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={createDcMutation.isPending}
+                    onClick={() => submitSplit(setSplitState.equalHalf, setSplitState.equalHalf + 1)}
+                    className="p-3 rounded-lg border-2 border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-sm font-semibold cursor-pointer"
+                  >
+                    LM
+                    <div className="text-[11px] font-normal text-indigo-700 mt-0.5">
+                      {setSplitState.equalHalf} HM + {setSplitState.equalHalf + 1} LM
+                    </div>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        HM Qty
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        max={setSplitState.totalQty}
+                        value={splitHmInput}
+                        onChange={(e) => setSplitHmInput(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        LM Qty
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        max={setSplitState.totalQty}
+                        value={splitLmInput}
+                        onChange={(e) => setSplitLmInput(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-sm"
+                      />
+                    </div>
+                  </div>
+                  {!customValid && (
+                    <p className="text-xs font-semibold text-rose-600">
+                      HM + LM must be whole numbers summing to {setSplitState.totalQty}.
+                    </p>
+                  )}
+                </div>
               )}
 
-              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => {
-                    setManualDupWarning(null);
-                    setModalLinkChoices({});
-                  }}
+                  onClick={() => setSetSplitState(null)}
                   className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const p = manualDupWarning.payload;
-                    setManualDupWarning(null);
-                    setModalLinkChoices({});
-                    createDcMutation.mutate(p);
-                  }}
-                  className="px-4 py-2 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 cursor-pointer"
-                >
-                  Keep Manual (RM-only)
-                </button>
-                <button
-                  type="button"
-                  disabled={!canLinkSubmit}
-                  onClick={() => {
-                    const base = manualDupWarning.payload;
-                    const nextItems = base.items.map((it: any, idx: number) => {
-                      if (linkedOffset < 0 || idx < linkedOffset) return it;
-                      const manualIdx = idx - linkedOffset;
-                      const pickedReqId = modalLinkChoices[manualIdx];
-                      if (!pickedReqId) return it;
-                      return { ...it, requestId: pickedReqId };
-                    });
-                    setManualDupWarning(null);
-                    setModalLinkChoices({});
-                    createDcMutation.mutate({ ...base, items: nextItems });
-                  }}
-                  className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-500 disabled:opacity-50 cursor-pointer"
-                >
-                  Link &amp; Submit DC
-                </button>
+                {setSplitState.reason === 'UNEQUAL_PENDING' && (
+                  <button
+                    type="button"
+                    disabled={!customValid || createDcMutation.isPending}
+                    onClick={() => submitSplit(hmNum, lmNum)}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-500 disabled:opacity-50 cursor-pointer"
+                  >
+                    Confirm Split &amp; Submit DC
+                  </button>
+                )}
               </div>
             </div>
           </div>
         );
       })()}
+
+      {/* Operation picker modal (when auto-link finds multiple matching Production requests) */}
+      {opPickerState && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white border border-indigo-200 rounded-xl shadow-2xl w-full max-w-xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Select Production Operation
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  {opPickerState.message}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
+              Line: <strong className="font-mono">{opPickerState.scNumber}</strong> — <strong>{opPickerState.productName || 'Item'}</strong> (Qty <strong>{opPickerState.quantity}</strong>)
+            </div>
+
+            <div className="space-y-2 max-h-64 overflow-y-auto text-xs">
+              {opPickerState.candidates.map((c) => {
+                const selected = opPickerChoice === c.requestId;
+                return (
+                  <label
+                    key={c.requestId}
+                    className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer ${
+                      selected ? 'bg-indigo-50 border-indigo-400' : 'bg-white border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="auto-link-op-choice"
+                      checked={selected}
+                      onChange={() => setOpPickerChoice(c.requestId)}
+                      className="mt-0.5"
+                    />
+                    <div className="flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-slate-900">{c.operationName}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                          {c.qcMode === 'PRODUCTION' ? 'QC in Production' : c.qcMode === 'RM' ? 'QC in RM' : c.qcMode || 'Legacy'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-600">
+                        Vendor: <strong>{c.vendorName}</strong> | Pending Qty: <strong className="font-mono">{c.pendingQty}</strong> / {c.quantity}
+                      </div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpPickerState(null);
+                  setOpPickerChoice('');
+                }}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!opPickerChoice || createDcMutation.isPending}
+                onClick={() => {
+                  const base = opPickerState.payload;
+                  const nextItems = base.items.map((it: any, idx: number) =>
+                    idx === opPickerState.manualItemIndex
+                      ? { ...it, requestId: opPickerChoice }
+                      : it,
+                  );
+                  const nextPayload = { ...base, items: nextItems };
+                  setOpPickerState(null);
+                  setOpPickerChoice('');
+                  setLastSubmittedPayload(nextPayload);
+                  createDcMutation.mutate(nextPayload);
+                }}
+                className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-500 disabled:opacity-50 cursor-pointer"
+              >
+                Link Operation &amp; Submit DC
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Shared DC Product Lock Conflict Modal */}
       <DcLockModal

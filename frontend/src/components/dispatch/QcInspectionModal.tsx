@@ -354,9 +354,13 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
                     No units currently pending QC inspection for this item.
                   </div>
                 ) : productionOnly ? (
-                  <div className="p-3 bg-indigo-50/60 border border-indigo-200 rounded-lg text-xs text-indigo-800 text-center">
-                    This line is in <strong>PRODUCTION</strong> QC mode. RM handles return only; QC verdict is submitted from Production.
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toast('Do the QC in Production', { icon: 'ℹ️' })}
+                    className="w-full p-3 bg-indigo-50/60 border border-indigo-200 rounded-lg text-xs text-indigo-800 text-center cursor-pointer hover:bg-indigo-100/70 transition-colors"
+                  >
+                    <strong>Do the QC in Production.</strong> RM handles return only; no RM QC inputs are allowed on this line.
+                  </button>
                 ) : (
                   <div className="space-y-4">
                     {/* Dual Inputs: QC Passed (OK) vs QC Rejected (Rework) */}

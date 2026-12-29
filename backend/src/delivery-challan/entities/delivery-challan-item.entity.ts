@@ -25,7 +25,7 @@ import { DcQcInspection } from './dc-qc-inspection.entity.js';
 @Index('IDX_dci_sc_id', ['scId'])
 @Index('IDX_dci_process_id', ['processId'])
 @Index('IDX_dci_return_target_bin_id', ['returnTargetBinId'])
-@Index('IDX_dci_request_id', ['requestId'], { unique: true, where: '"request_id" IS NOT NULL' })
+@Index('IDX_dci_request_id', ['requestId'], { where: '"request_id" IS NOT NULL' })
 export class DeliveryChallanItem {
   @PrimaryGeneratedColumn('uuid')
   id: string;

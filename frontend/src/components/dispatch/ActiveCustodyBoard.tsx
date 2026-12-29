@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
 import {
   Clock,
   AlertTriangle,
@@ -13,7 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { deliveryChallanApi } from '../../services/api';
-import { getDcQcActionState, isBothQcMode, isProductionQcMode } from '../../utils/vendorDcQcMode';
+import { collapseSetItemsForDisplay, getDcQcActionState, isBothQcMode, isProductionQcMode } from '../../utils/vendorDcQcMode';
 import type { DeliveryChallanDto } from '../../types/delivery-challan.dto';
 import { ReworkQueueTable } from './ReworkQueueTable';
 
@@ -635,9 +636,11 @@ export function ActiveCustodyBoard({
 
                     {/* Items & Materials */}
                     <td className="px-6 py-3 text-slate-600 max-w-xs">
-                      {dc.items && dc.items.length > 0 ? (
+                      {dc.items && dc.items.length > 0 ? (() => {
+                        const displayItems = collapseSetItemsForDisplay(dc.items);
+                        return (
                         <div className="flex flex-col gap-1">
-                          {dc.items.slice(0, 2).map((item: any, idx: number) => {
+                          {displayItems.slice(0, 2).map((item: any, idx: number) => {
                             const itemDispatched = Number(item.quantityDispatched ?? item.quantity ?? 0);
                             const itemPassed = Number(item.qcPassedQty || 0);
                             const itemRejected = Number(item.qcRejectedQty || 0);
@@ -654,7 +657,7 @@ export function ActiveCustodyBoard({
                             const itemQc = Number(item.qcPendingQty || 0);
                             const itemVendor = Math.max(0, itemDispatched - (itemPassed + itemSettledRejected + itemQc));
                             const hasActivity = itemPassed > 0 || itemRejected > 0 || itemQc > 0;
-                            const itemTitle = item.poPartLabel || item.partNumber || item.product?.code || item.product?.name || item.partName || 'Material';
+                            const itemTitle = item.poPartLabel || item.partName || item.partNumber || item.product?.code || item.product?.name || 'Material';
 
                             return (
                               <div key={idx} className="flex flex-col gap-0.5">
@@ -666,7 +669,7 @@ export function ActiveCustodyBoard({
                                     {itemTitle}
                                   </span>
                                   <span className="text-slate-500 text-[11px] shrink-0">
-                                    ({itemDispatched} {item.product?.uom || 'qty'})
+                                    ({itemDispatched} {item.__displayUom || item.product?.uom || 'qty'})
                                   </span>
                                   {item.sc?.scNumber && (
                                     <span className="text-[10px] bg-blue-50 text-blue-700 px-1 py-0.2 rounded border border-blue-200 font-mono font-medium shrink-0">
@@ -674,9 +677,17 @@ export function ActiveCustodyBoard({
                                     </span>
                                   )}
                                   {isProductionQcMode(item.qcMode) && (
-                                    <span className="text-[10px] bg-indigo-50 text-indigo-700 px-1.5 py-0.2 rounded border border-indigo-200 font-semibold shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toast('Do the QC in Production', { icon: 'ℹ️' });
+                                      }}
+                                      className="text-[10px] bg-indigo-50 text-indigo-700 px-1.5 py-0.2 rounded border border-indigo-200 font-semibold shrink-0 cursor-pointer hover:bg-indigo-100"
+                                      title="Do the QC in Production"
+                                    >
                                       Do QC in Production
-                                    </span>
+                                    </button>
                                   )}
                                   {isBothQcMode(item.qcMode) && (
                                     <span className="text-[10px] bg-amber-50 text-amber-800 px-1.5 py-0.2 rounded border border-amber-200 font-semibold shrink-0">
@@ -701,13 +712,14 @@ export function ActiveCustodyBoard({
                               </div>
                             );
                           })}
-                          {dc.items.length > 2 && (
+                          {displayItems.length > 2 && (
                             <span className="text-[10px] text-slate-400 font-medium pl-1">
-                              +{dc.items.length - 2} more item{dc.items.length - 2 > 1 ? 's' : ''}
+                              +{displayItems.length - 2} more item{displayItems.length - 2 > 1 ? 's' : ''}
                             </span>
                           )}
                         </div>
-                      ) : (
+                        );
+                      })() : (
                         <span className="text-xs text-slate-400 italic">No materials assigned</span>
                       )}
                     </td>
@@ -760,13 +772,15 @@ export function ActiveCustodyBoard({
                           const qcAction = getDcQcActionState(dc.items);
                           if (qcAction === 'DO_QC_IN_PRODUCTION') {
                             return (
-                              <span
-                                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold rounded-md"
+                              <button
+                                type="button"
+                                onClick={() => toast('Do the QC in Production', { icon: 'ℹ️' })}
+                                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold rounded-md cursor-pointer hover:bg-indigo-100"
                                 title="All pending-QC lines on this DC are managed by Production QC"
                               >
                                 <ShieldCheck className="w-3.5 h-3.5" />
                                 Do QC in Production
-                              </span>
+                              </button>
                             );
                           }
                           if (qcAction === 'INSPECT_QC') {

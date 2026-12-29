@@ -3,7 +3,21 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'react-hot-toast';
 import { RefreshCw, FilePlus2, Link2, Lock, X, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { getQcModeLabel, isBothQcMode, isProductionQcMode } from '../utils/vendorDcQcMode';
-import { api } from '../services/api';
+import { api, unwrapList } from '../services/api';
+
+interface DcLineItemSummary {
+  dcId: string;
+  dcNumber: string;
+  dcItemId: string;
+  vendorId: string;
+  vendorName: string;
+  quantity: number;
+  dcStatus: string;
+  returnedQty: number;
+  qcPendingQty: number;
+  qcPassedQty: number;
+  qcRejectedQty: number;
+}
 
 interface VendorDcRequestItem {
   id: string;
@@ -19,6 +33,9 @@ interface VendorDcRequestItem {
   productName: string;
   operationName: string;
   quantity: number;
+  raisedQty?: number;
+  pendingQty?: number;
+  dcLines?: DcLineItemSummary[];
   notes: string | null;
   dcId: string | null;
   dcNumber: string | null;
@@ -36,6 +53,12 @@ interface ScOption {
   productName: string;
 }
 
+interface VendorOption {
+  id: string;
+  name: string;
+  code?: string;
+}
+
 interface LinkCandidate {
   dcId: string;
   dcItemId: string;
@@ -48,6 +71,7 @@ interface LinkCandidate {
   scNumber: string;
   productName: string;
   quantityDispatched: number;
+  pendingRequestQty?: number;
   actualReceivedQty: number;
   qcPendingQty: number;
   qcPassedQty: number;
@@ -68,14 +92,24 @@ function todayLocalIso(): string {
   return `${y}-${m}-${d}`;
 }
 
+function getPendingQty(req: VendorDcRequestItem): number {
+  if (typeof req.pendingQty === 'number') return req.pendingQty;
+  return req.status === 'PENDING' ? Number(req.quantity) : 0;
+}
+
 export function VendorDcInfoWorkspace() {
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<'PENDING' | 'DC_RAISED' | 'CANCELLED' | 'ALL'>('PENDING');
   const [search, setSearch] = useState('');
 
-  // Modal state
-  const [activeReq, setActiveReq] = useState<VendorDcRequestItem | null>(null);
-  const [selectedScId, setSelectedScId] = useState('');
+  // Multi-select state (same vendor only)
+  const [selectedRequestIds, setSelectedRequestIds] = useState<string[]>([]);
+
+  // Raise DC modal state (supports 1 or many requests in ONE DC)
+  const [activeReqs, setActiveReqs] = useState<VendorDcRequestItem[]>([]);
+  const [selectedVendorId, setSelectedVendorId] = useState('');
+  const [scByRequestId, setScByRequestId] = useState<Record<string, string>>({});
+  const [qtyByRequestId, setQtyByRequestId] = useState<Record<string, string>>({});
   const [dispatchDate, setDispatchDate] = useState(todayLocalIso());
   const [expectedReturnDate, setExpectedReturnDate] = useState('');
   const [notes, setNotes] = useState('');
@@ -109,22 +143,30 @@ export function VendorDcInfoWorkspace() {
   const vendorDcV2Enabled = flagStatus?.vendorDcV2Enabled === true;
 
   const {
-    data: requests = [],
+    data: allRequests = [],
     isLoading,
     isError,
     error,
     refetch,
   } = useQuery<VendorDcRequestItem[]>({
-    queryKey: ['vendor-dc-requests', statusFilter],
-    queryFn: () => api.get<VendorDcRequestItem[]>(`/api/vendor-dc-requests?status=${statusFilter}`),
+    queryKey: ['vendor-dc-requests', 'ALL'],
+    queryFn: () => api.get<VendorDcRequestItem[]>('/api/vendor-dc-requests?status=ALL'),
     enabled,
     staleTime: 15000,
   });
 
+  const { data: vendors = [] } = useQuery<VendorOption[]>({
+    queryKey: ['vendors', 'active-for-vdr'],
+    queryFn: async () => unwrapList(await api.get<VendorOption[]>('/api/vendors?isActive=true')),
+    enabled: enabled && activeReqs.length > 0,
+    staleTime: 60000,
+  });
+
+  const needsScPicker = activeReqs.some((r) => !r.rmScId);
   const { data: scOptions = [], isLoading: scLoading } = useQuery<ScOption[]>({
     queryKey: ['vendor-dc-requests-scs'],
     queryFn: () => api.get<ScOption[]>('/api/vendor-dc-requests/scs'),
-    enabled: enabled && Boolean(activeReq && !activeReq.rmScId),
+    enabled: enabled && needsScPicker,
     staleTime: 60000,
   });
 
@@ -185,6 +227,7 @@ export function VendorDcInfoWorkspace() {
       setSelectedLinkItemId('');
       setConfirmProductMismatch(false);
       await queryClient.invalidateQueries({ queryKey: ['vendor-dc-requests'] });
+      await queryClient.invalidateQueries({ queryKey: ['vendor-dc-requests-pending-count'] });
     } catch (err: any) {
       setLinkError(
         err?.response?.data?.message || err?.message || 'Failed to link existing DC',
@@ -194,10 +237,40 @@ export function VendorDcInfoWorkspace() {
     }
   };
 
+  const selectedRequests = useMemo(
+    () => allRequests.filter((r) => selectedRequestIds.includes(r.requestId)),
+    [allRequests, selectedRequestIds],
+  );
+  const selectedGroupVendorId = selectedRequests[0]?.vendorId ?? null;
+
+  const toggleSelect = (req: VendorDcRequestItem) => {
+    const pending = getPendingQty(req);
+    if (req.status === 'CANCELLED' || pending <= 0.0001) return;
+    setSelectedRequestIds((prev) => {
+      if (prev.includes(req.requestId)) {
+        return prev.filter((id) => id !== req.requestId);
+      }
+      if (selectedGroupVendorId && req.vendorId !== selectedGroupVendorId) {
+        toast.error('Select requests from the same vendor to raise one DC.');
+        return prev;
+      }
+      return [...prev, req.requestId];
+    });
+  };
+
   const filteredRequests = useMemo(() => {
+    const byTab = allRequests.filter((r) => {
+      const pending = getPendingQty(r);
+      if (statusFilter === 'ALL') return true;
+      if (statusFilter === 'PENDING') {
+        return r.status === 'PENDING' || (r.status === 'DC_RAISED' && pending > 0.0001);
+      }
+      return r.status === statusFilter;
+    });
+
     const q = search.trim().toLowerCase();
-    if (!q) return requests;
-    return requests.filter(
+    if (!q) return byTab;
+    return byTab.filter(
       (r) =>
         r.scNumber.toLowerCase().includes(q) ||
         (r.poNumber ?? '').toLowerCase().includes(q) ||
@@ -205,37 +278,82 @@ export function VendorDcInfoWorkspace() {
         r.vendorName.toLowerCase().includes(q) ||
         r.operationName.toLowerCase().includes(q) ||
         r.requestId.toLowerCase().includes(q) ||
-        (r.dcNumber ?? '').toLowerCase().includes(q),
+        (r.dcNumber ?? '').toLowerCase().includes(q) ||
+        (r.dcLines ?? []).some((l) => l.dcNumber.toLowerCase().includes(q)),
     );
-  }, [requests, search]);
+  }, [allRequests, statusFilter, search]);
 
-  const openRaiseModal = (req: VendorDcRequestItem) => {
-    setActiveReq(req);
-    setSelectedScId(req.rmScId ?? '');
+  const openRaiseModal = (reqs: VendorDcRequestItem[]) => {
+    if (reqs.length === 0) return;
+    const initSc: Record<string, string> = {};
+    const initQty: Record<string, string> = {};
+    for (const r of reqs) {
+      initSc[r.requestId] = r.rmScId ?? '';
+      initQty[r.requestId] = String(getPendingQty(r));
+    }
+    setActiveReqs(reqs);
+    setSelectedVendorId(reqs[0].vendorId);
+    setScByRequestId(initSc);
+    setQtyByRequestId(initQty);
     setDispatchDate(todayLocalIso());
     setExpectedReturnDate('');
-    setNotes(req.notes ?? '');
+    setNotes(reqs.length === 1 ? (reqs[0].notes ?? '') : '');
     setRemarks('');
     setModalError(null);
   };
 
   const closeModal = () => {
     if (submitting) return;
-    setActiveReq(null);
+    setActiveReqs([]);
     setModalError(null);
   };
 
   const handleRaiseDc = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeReq) return;
-    const scIdToUse = activeReq.rmScId ?? selectedScId.trim();
-    if (!scIdToUse) {
-      setModalError('Please select an SC before raising the DC.');
+    if (activeReqs.length === 0) return;
+    if (!selectedVendorId) {
+      setModalError('Please select a vendor.');
       return;
     }
     if (!dispatchDate) {
       setModalError('Dispatch date is required.');
       return;
+    }
+
+    const itemsPayload: Array<{
+      requestId: string;
+      scId: string;
+      partName: string;
+      processName: string;
+      quantityDispatched: number;
+    }> = [];
+
+    for (const req of activeReqs) {
+      const scIdToUse = req.rmScId ?? (scByRequestId[req.requestId] || '').trim();
+      if (!scIdToUse) {
+        setModalError(`Please select an SC for ${req.scNumber} (${req.operationName}).`);
+        return;
+      }
+      const pending = getPendingQty(req);
+      const qtyNum = Number(qtyByRequestId[req.requestId]);
+      if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+        setModalError(`Enter a valid quantity > 0 for ${req.scNumber} (${req.operationName}).`);
+        return;
+      }
+      if (qtyNum > pending + 0.0001) {
+        const excess = Number((qtyNum - pending).toFixed(3));
+        setModalError(
+          `Qty (${qtyNum}) exceeds pending qty (${pending}) for ${req.scNumber} — ${req.productName}. Split into ${pending} (linked) and ${excess} (separate line).`,
+        );
+        return;
+      }
+      itemsPayload.push({
+        requestId: req.requestId,
+        scId: scIdToUse,
+        partName: req.productName,
+        processName: req.operationName,
+        quantityDispatched: qtyNum,
+      });
     }
 
     setSubmitting(true);
@@ -250,28 +368,21 @@ export function VendorDcInfoWorkspace() {
         '/api/delivery-challans/type-1',
         {
           type: 'PRODUCTION_PROCESS_OUTWARD',
-          vendorId: activeReq.vendorId,
-          scId: scIdToUse,
-          processName: activeReq.operationName,
+          vendorId: selectedVendorId,
+          scId: itemsPayload[0].scId,
+          processName: activeReqs[0].operationName,
           dispatchDate: dispatchIso,
           ...(expectedIso ? { expectedReturnDate: expectedIso } : {}),
           notes: notes.trim() || undefined,
           remarks: remarks.trim() || undefined,
-          items: [
-            {
-              requestId: activeReq.requestId,
-              scId: scIdToUse,
-              partName: activeReq.productName,
-              processName: activeReq.operationName,
-              quantityDispatched: Number(activeReq.quantity),
-            },
-          ],
+          items: itemsPayload,
         },
       );
 
       const dcNum = created?.challanNumber || created?.dcNumber || '';
-      toast.success(`DC ${dcNum} raised for ${activeReq.scNumber}`);
-      setActiveReq(null);
+      toast.success(`DC ${dcNum} raised with ${itemsPayload.length} line(s)`);
+      setActiveReqs([]);
+      setSelectedRequestIds([]);
       await queryClient.invalidateQueries({ queryKey: ['vendor-dc-requests'] });
       await queryClient.invalidateQueries({ queryKey: ['vendor-dc-requests-pending-count'] });
     } catch (err: any) {
@@ -280,26 +391,22 @@ export function VendorDcInfoWorkspace() {
         err?.data?.error?.code ||
         err?.response?.data?.code ||
         err?.response?.data?.error?.code;
+      const rawMsg =
+        err?.data?.message ||
+        err?.data?.error?.message ||
+        err?.response?.data?.message ||
+        err?.response?.data?.error?.message ||
+        err?.message ||
+        'Failed to raise DC';
+      const msgText = Array.isArray(rawMsg) ? rawMsg.join(', ') : String(rawMsg);
       if (vendorDcV2Enabled && code === 'RM_ITEM_REQUIRED') {
-        const rawMsg =
-          err?.data?.message ||
-          err?.data?.error?.message ||
-          err?.response?.data?.message ||
-          err?.response?.data?.error?.message ||
-          'Product name does not uniquely match an RM item on this SC.';
-        const msgText = Array.isArray(rawMsg) ? rawMsg.join(', ') : String(rawMsg);
         setModalError(
           msgText.includes('DC Type 1')
             ? msgText
             : `${msgText} Please raise this request from DC Type 1 to pick the matching RM item.`,
         );
       } else {
-        const msg =
-          err?.data?.message ||
-          err?.response?.data?.message ||
-          err?.message ||
-          'Failed to raise DC';
-        setModalError(Array.isArray(msg) ? msg.join(', ') : String(msg));
+        setModalError(msgText);
       }
     } finally {
       setSubmitting(false);
@@ -340,17 +447,29 @@ export function VendorDcInfoWorkspace() {
             Vendor DC Info
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Vendor DC requests sent from Production. One request creates one locked Type 1 DC line for the full quantity.
+            Vendor DC requests from Production. Tick multiple same-vendor requests to raise one DC (one line per request; vendor and part qty are editable).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void refetch()}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-800 text-white text-sm font-medium hover:bg-slate-700 cursor-pointer"
-        >
-          <RefreshCw className="w-4 h-4" />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          {selectedRequests.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openRaiseModal(selectedRequests)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-500 cursor-pointer"
+            >
+              <FilePlus2 className="w-4 h-4" />
+              Raise DC for Selected ({selectedRequests.length})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-800 text-white text-sm font-medium hover:bg-slate-700 cursor-pointer"
+          >
+            <RefreshCw className="w-4 h-4" />
+            Refresh
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#0f1322] border border-slate-200 dark:border-[#1f2640] rounded-lg p-3">
@@ -392,11 +511,12 @@ export function VendorDcInfoWorkspace() {
           <table className="min-w-full divide-y divide-slate-200 dark:divide-[#1f2640] text-xs">
             <thead className="bg-slate-50 dark:bg-[#14182a] text-slate-600 dark:text-slate-300">
               <tr>
+                <th className="px-3 py-2.5 text-center font-semibold w-10">Pick</th>
                 <th className="px-3 py-2.5 text-left font-semibold">SC / PO</th>
                 <th className="px-3 py-2.5 text-left font-semibold">Product</th>
                 <th className="px-3 py-2.5 text-left font-semibold">Operation</th>
                 <th className="px-3 py-2.5 text-left font-semibold">Vendor</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Qty</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Qty (Pending)</th>
                 <th className="px-3 py-2.5 text-left font-semibold">Verification</th>
                 <th className="px-3 py-2.5 text-left font-semibold">Status</th>
                 <th className="px-3 py-2.5 text-left font-semibold">DC Number</th>
@@ -405,114 +525,166 @@ export function VendorDcInfoWorkspace() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-[#1f2640]">
-              {filteredRequests.map((req) => (
-                <tr key={req.id} className="hover:bg-slate-50 dark:hover:bg-[#14182a]/60">
-                  <td className="px-3 py-2.5">
-                    <div className="font-mono font-semibold text-slate-900 dark:text-white">
-                      {req.scNumber}
-                    </div>
-                    {req.poNumber && (
-                      <div className="font-mono text-[11px] text-slate-500">{req.poNumber}</div>
-                    )}
-                    {!req.rmScId && req.status === 'PENDING' && (
-                      <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] rounded bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
-                        Pick SC required
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200">{req.productName}</td>
-                  <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">{req.operationName}</td>
-                  <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200">{req.vendorName}</td>
-                  <td className="px-3 py-2.5 text-right font-semibold text-slate-900 dark:text-white">
-                    {req.quantity}
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <div className="flex flex-col items-start gap-1">
-                      {vendorDcV2Enabled && isProductionQcMode(req.qcMode) ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
-                          QC in Production
+              {filteredRequests.map((req) => {
+                const pending = getPendingQty(req);
+                const canRaiseMore = req.status !== 'CANCELLED' && pending > 0.0001;
+                const isChecked = selectedRequestIds.includes(req.requestId);
+                const differentVendor =
+                  Boolean(selectedGroupVendorId) &&
+                  req.vendorId !== selectedGroupVendorId &&
+                  !isChecked;
+                const dcLines = req.dcLines ?? [];
+
+                return (
+                  <tr
+                    key={req.id}
+                    className={`hover:bg-slate-50 dark:hover:bg-[#14182a]/60 ${
+                      isChecked ? 'bg-indigo-50/60 dark:bg-indigo-950/20' : ''
+                    }`}
+                  >
+                    <td className="px-3 py-2.5 text-center">
+                      {canRaiseMore ? (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          disabled={differentVendor}
+                          onChange={() => toggleSelect(req)}
+                          title={
+                            differentVendor
+                              ? 'Must be the same vendor to combine into one DC'
+                              : 'Select to include in one DC'
+                          }
+                          className="cursor-pointer disabled:cursor-not-allowed"
+                        />
+                      ) : (
+                        <span className="text-slate-300">-</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {req.scNumber}
+                      </div>
+                      {req.poNumber && (
+                        <div className="font-mono text-[11px] text-slate-500">{req.poNumber}</div>
+                      )}
+                      {!req.rmScId && canRaiseMore && (
+                        <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] rounded bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                          Pick SC required
                         </span>
-                      ) : vendorDcV2Enabled && req.qcMode === 'RM' ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                          QC in RM
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200">{req.productName}</td>
+                    <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">{req.operationName}</td>
+                    <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200">{req.vendorName}</td>
+                    <td className="px-3 py-2.5 text-right font-semibold text-slate-900 dark:text-white tabular-nums">
+                      <div>{req.quantity}</div>
+                      {canRaiseMore && pending < Number(req.quantity) - 0.0001 && (
+                        <div className="text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          {pending} pending
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex flex-col items-start gap-1">
+                        {vendorDcV2Enabled && isProductionQcMode(req.qcMode) ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
+                            QC in Production
+                          </span>
+                        ) : vendorDcV2Enabled && req.qcMode === 'RM' ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                            QC in RM
+                          </span>
+                        ) : (
+                          <>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                              {vendorDcV2Enabled && req.qcMode ? req.qcMode : req.verificationMode}
+                            </span>
+                            {vendorDcV2Enabled && isBothQcMode(req.qcMode) && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800">
+                                {getQcModeLabel(req.qcMode, req.verificationMode)}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                          req.status === 'PENDING'
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                            : req.status === 'DC_RAISED' && pending > 0.0001
+                              ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300'
+                              : req.status === 'DC_RAISED'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                                : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                        }`}
+                      >
+                        {req.status === 'DC_RAISED' && pending > 0.0001 ? 'PART RAISED' : req.status}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-slate-800 dark:text-slate-200">
+                      {dcLines.length > 0 ? (
+                        <div className="space-y-0.5">
+                          {dcLines.map((l) => (
+                            <div key={l.dcItemId} className="text-[11px]">
+                              {l.dcNumber}{' '}
+                              <span className="text-slate-500">({l.quantity})</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        req.dcNumber || '-'
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500" title={req.requestId}>
+                      {req.requestId.slice(0, 8)}...
+                    </td>
+                    <td className="px-3 py-2.5">
+                      {canRaiseMore ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openRaiseModal([req])}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-500 cursor-pointer"
+                          >
+                            <FilePlus2 className="w-3.5 h-3.5" />
+                            {req.status === 'DC_RAISED' ? 'Raise Rest' : 'Raise DC'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openLinkModal(req)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-[#2a3352] bg-white dark:bg-[#14182a] text-slate-700 dark:text-slate-200 text-xs font-medium hover:bg-slate-50 dark:hover:bg-[#1a1f36] cursor-pointer"
+                          >
+                            <Link2 className="w-3.5 h-3.5" />
+                            Link existing DC
+                          </button>
+                        </div>
+                      ) : req.status === 'DC_RAISED' ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 text-[11px] font-medium">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Fully Linked
                         </span>
                       ) : (
-                        <>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                            {vendorDcV2Enabled && req.qcMode ? req.qcMode : req.verificationMode}
-                          </span>
-                          {vendorDcV2Enabled && isBothQcMode(req.qcMode) && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800">
-                              {getQcModeLabel(req.qcMode, req.verificationMode)}
-                            </span>
-                          )}
-                        </>
+                        <span className="text-slate-400 text-[11px]">Cancelled</span>
                       )}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                        req.status === 'PENDING'
-                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
-                          : req.status === 'DC_RAISED'
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
-                            : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                      }`}
-                    >
-                      {req.status}
-                    </span>
-                  </td>
-                  <td className="px-3 py-2.5 font-mono text-slate-800 dark:text-slate-200">
-                    {req.dcNumber || '-'}
-                  </td>
-                  <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500" title={req.requestId}>
-                    {req.requestId.slice(0, 8)}...
-                  </td>
-                  <td className="px-3 py-2.5">
-                    {req.status === 'PENDING' ? (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openRaiseModal(req)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-500 cursor-pointer"
-                        >
-                          <FilePlus2 className="w-3.5 h-3.5" />
-                          Raise DC
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openLinkModal(req)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-[#2a3352] bg-white dark:bg-[#14182a] text-slate-700 dark:text-slate-200 text-xs font-medium hover:bg-slate-50 dark:hover:bg-[#1a1f36] cursor-pointer"
-                        >
-                          <Link2 className="w-3.5 h-3.5" />
-                          Link existing DC
-                        </button>
-                      </div>
-                    ) : req.status === 'DC_RAISED' ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 text-[11px] font-medium">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Linked
-                      </span>
-                    ) : (
-                      <span className="text-slate-400 text-[11px]">Cancelled</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
       </div>
 
-      {activeReq && (
+      {activeReqs.length > 0 && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white dark:bg-[#0f1322] border border-slate-200 dark:border-[#1f2640] rounded-xl shadow-2xl w-full max-w-lg overflow-hidden">
+          <div className="bg-white dark:bg-[#0f1322] border border-slate-200 dark:border-[#1f2640] rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden max-h-[90vh] flex flex-col">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-[#1f2640] flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                 <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Raise Type 1 DC for Request
+                  Raise Type 1 DC ({activeReqs.length} line{activeReqs.length > 1 ? 's' : ''})
                 </h2>
               </div>
               <button
@@ -524,74 +696,125 @@ export function VendorDcInfoWorkspace() {
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleRaiseDc(e)} className="p-5 space-y-4 text-sm">
+            <form onSubmit={(e) => void handleRaiseDc(e)} className="p-5 space-y-4 text-sm overflow-y-auto">
               {modalError && (
                 <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
                   {modalError}
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3 bg-slate-50 dark:bg-[#14182a] p-3.5 rounded-lg border border-slate-200 dark:border-[#1f2640] text-xs">
-                <div>
-                  <div className="text-slate-500">Vendor (locked)</div>
-                  <div className="font-semibold text-slate-900 dark:text-white mt-0.5">{activeReq.vendorName}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">Quantity (locked, full)</div>
-                  <div className="font-semibold text-slate-900 dark:text-white mt-0.5">{activeReq.quantity}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">Product (locked)</div>
-                  <div className="font-semibold text-slate-900 dark:text-white mt-0.5">{activeReq.productName}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">Operation</div>
-                  <div className="font-semibold text-slate-900 dark:text-white mt-0.5">{activeReq.operationName}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">QC Mode</div>
-                  <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
-                    {vendorDcV2Enabled && activeReq.qcMode
-                      ? `${activeReq.qcMode}${isProductionQcMode(activeReq.qcMode) || isBothQcMode(activeReq.qcMode) ? ` — ${getQcModeLabel(activeReq.qcMode, activeReq.verificationMode)}` : ''}`
-                      : activeReq.verificationMode}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-slate-500">Request ID</div>
-                  <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 mt-0.5 break-all">
-                    {activeReq.requestId}
-                  </div>
-                </div>
-              </div>
-
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  SC {activeReq.rmScId ? '(locked)' : '(required — pick RM SC)'}
+                  Vendor (editable) *
                 </label>
-                {activeReq.rmScId ? (
-                  <input
-                    type="text"
-                    readOnly
-                    value={`${activeReq.scNumber}${activeReq.poNumber ? ` (${activeReq.poNumber})` : ''}`}
-                    className="w-full px-3 py-2 rounded-md border border-slate-200 dark:border-[#2a3352] bg-slate-100 dark:bg-[#1a1f36] text-slate-700 dark:text-slate-300 text-xs font-mono"
-                  />
-                ) : (
-                  <select
-                    required
-                    value={selectedScId}
-                    onChange={(e) => setSelectedScId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-md border border-slate-300 dark:border-[#2a3352] bg-white dark:bg-[#0b0e1a] text-slate-900 dark:text-slate-100 text-xs"
-                  >
-                    <option value="">
-                      {scLoading ? 'Loading SCs...' : 'Select matching SC...'}
+                <select
+                  required
+                  value={selectedVendorId}
+                  onChange={(e) => setSelectedVendorId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-md border border-slate-300 dark:border-[#2a3352] bg-white dark:bg-[#0b0e1a] text-slate-900 dark:text-slate-100 text-xs"
+                >
+                  <option value="">Select vendor...</option>
+                  {vendors.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}{v.code ? ` (${v.code})` : ''}
                     </option>
-                    {scOptions.map((sc) => (
-                      <option key={sc.id} value={sc.id}>
-                        {sc.scNumber} {sc.poNumber ? `(${sc.poNumber})` : ''} — {sc.productName}
-                      </option>
-                    ))}
-                  </select>
+                  ))}
+                  {!vendors.some((v) => v.id === activeReqs[0].vendorId) && (
+                    <option value={activeReqs[0].vendorId}>{activeReqs[0].vendorName}</option>
+                  )}
+                </select>
+                {selectedVendorId && selectedVendorId !== activeReqs[0].vendorId && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
+                    Changed from requested vendor ({activeReqs[0].vendorName}). The new vendor will be reported to Production.
+                  </p>
                 )}
+              </div>
+
+              <div className="space-y-2.5">
+                {activeReqs.map((req) => {
+                  const pending = getPendingQty(req);
+                  return (
+                    <div
+                      key={req.requestId}
+                      className="p-3 rounded-lg bg-slate-50 dark:bg-[#14182a] border border-slate-200 dark:border-[#1f2640] text-xs space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono font-bold text-slate-900 dark:text-white">
+                            {req.scNumber}
+                          </span>
+                          <span className="mx-1.5 text-slate-400">|</span>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            {req.productName}
+                          </span>
+                          <span className="ml-2 px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-semibold">
+                            {req.operationName}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                          {req.qcMode === 'PRODUCTION' ? 'QC in Production' : req.qcMode === 'RM' ? 'QC in RM' : req.verificationMode}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                            SC {req.rmScId ? '(locked)' : '(required)'}
+                          </label>
+                          {req.rmScId ? (
+                            <input
+                              type="text"
+                              readOnly
+                              value={`${req.scNumber}${req.poNumber ? ` (${req.poNumber})` : ''}`}
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-[#2a3352] bg-slate-100 dark:bg-[#1a1f36] text-slate-700 dark:text-slate-300 text-xs font-mono"
+                            />
+                          ) : (
+                            <select
+                              required
+                              value={scByRequestId[req.requestId] ?? ''}
+                              onChange={(e) =>
+                                setScByRequestId((prev) => ({
+                                  ...prev,
+                                  [req.requestId]: e.target.value,
+                                }))
+                              }
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-[#2a3352] bg-white dark:bg-[#0b0e1a] text-slate-900 dark:text-slate-100 text-xs"
+                            >
+                              <option value="">
+                                {scLoading ? 'Loading SCs...' : 'Select matching SC...'}
+                              </option>
+                              {scOptions.map((sc) => (
+                                <option key={sc.id} value={sc.id}>
+                                  {sc.scNumber} {sc.poNumber ? `(${sc.poNumber})` : ''} — {sc.productName}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                            Dispatch Qty (max {pending}) *
+                          </label>
+                          <input
+                            type="number"
+                            step="0.001"
+                            min="0.001"
+                            max={pending}
+                            required
+                            value={qtyByRequestId[req.requestId] ?? ''}
+                            onChange={(e) =>
+                              setQtyByRequestId((prev) => ({
+                                ...prev,
+                                [req.requestId]: e.target.value,
+                              }))
+                            }
+                            className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-[#2a3352] bg-white dark:bg-[#0b0e1a] text-slate-900 dark:text-slate-100 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -660,7 +883,7 @@ export function VendorDcInfoWorkspace() {
                   disabled={submitting}
                   className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-500 disabled:opacity-50 cursor-pointer"
                 >
-                  {submitting ? 'Raising DC...' : 'Confirm & Raise DC'}
+                  {submitting ? 'Raising DC...' : `Confirm & Raise DC (${activeReqs.length})`}
                 </button>
               </div>
             </form>
@@ -698,12 +921,12 @@ export function VendorDcInfoWorkspace() {
                   <div className="font-semibold text-slate-900 dark:text-white">{linkReq.productName}</div>
                 </div>
                 <div>
-                  <div className="text-slate-500">Vendor (must match)</div>
+                  <div className="text-slate-500">Requested Vendor</div>
                   <div className="font-semibold text-slate-900 dark:text-white">{linkReq.vendorName}</div>
                 </div>
                 <div>
-                  <div className="text-slate-500">Qty (exact match)</div>
-                  <div className="font-mono font-bold text-indigo-700 dark:text-indigo-300">{linkReq.quantity}</div>
+                  <div className="text-slate-500">Pending Qty (max)</div>
+                  <div className="font-mono font-bold text-indigo-700 dark:text-indigo-300">{getPendingQty(linkReq)}</div>
                 </div>
               </div>
 
@@ -760,6 +983,11 @@ export function VendorDcInfoWorkspace() {
                               {c.dcStatus}
                             </span>
                             <span className="font-semibold text-slate-800 dark:text-slate-200">{c.vendorName}</span>
+                            {!c.vendorMatch && c.canLink && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                                Different vendor — will report to Production
+                              </span>
+                            )}
                             <span className="font-mono text-[11px] font-bold text-blue-700 dark:text-blue-300">
                               Qty: {c.quantityDispatched}
                             </span>

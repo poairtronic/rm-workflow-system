@@ -76,4 +76,14 @@ export class DeliveryChallanItemDto {
   @IsOptional()
   @IsBoolean()
   useScAssembly?: boolean;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 0 })
+  @Min(0)
+  hmQty?: number;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 0 })
+  @Min(0)
+  lmQty?: number;
 }

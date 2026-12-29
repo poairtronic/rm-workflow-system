@@ -1,8 +1,9 @@
 import { useFieldArray, useFormContext, useWatch } from 'react-hook-form';
+import toast from 'react-hot-toast';
 import { FileDigit, AlertTriangle, CheckCircle2, Info, Trash2 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { api, unwrapList } from '../../services/api';
-import { isBothQcMode, isProductionQcMode } from '../../utils/vendorDcQcMode';
+import { collapseSetItemsForDisplay, isBothQcMode, isProductionQcMode } from '../../utils/vendorDcQcMode';
 import { masterDataService } from '../../services/masterDataService';
 
 export function ReconciliationGrid({
@@ -93,7 +94,69 @@ export function ReconciliationGrid({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {fields.map((field, index) => {
+            {isClosed ? (
+              collapseSetItemsForDisplay(dc.items || []).map((collapsedItem: any, cIdx: number) => {
+                const dispProduct = products?.find((p: any) => p.id === collapsedItem?.productId);
+                const qty = Number(collapsedItem?.quantityDispatched ?? collapsedItem?.quantity ?? 0);
+                const ret = Number(collapsedItem?.quantityReturned ?? 0);
+                const rem = Math.max(0, qty - ret);
+                const uom = collapsedItem?.__displayUom || dispProduct?.uom || 'NOS';
+                return (
+                  <tr key={collapsedItem.id || cIdx} className="h-16 hover:bg-[#F8FAFC]">
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1.5">
+                        <span className={`inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-sans font-bold border shrink-0 ${
+                          isSpl ? 'bg-purple-100 text-purple-800 border-purple-200' :
+                          isType1 ? 'bg-blue-50 text-blue-700 border-blue-200' :
+                          'bg-green-50 text-green-700 border-green-200'
+                        }`}>
+                          {isSpl ? 'Type 3: SPL' : isType1 ? 'Type 1: Process' : 'Type 2: Conversion'}
+                        </span>
+                        <p className="font-semibold text-slate-900 text-xs truncate max-w-[200px]">
+                          {collapsedItem?.poPartLabel || collapsedItem?.partNumber || dispProduct?.code || collapsedItem?.product?.code || collapsedItem?.productId}
+                        </p>
+                      </div>
+                      <p className="text-xs text-slate-500 pl-0.5 truncate max-w-[220px]">
+                        {collapsedItem?.poPartLabel || collapsedItem?.partName || dispProduct?.name || collapsedItem?.product?.name || 'Dispatched Item'}
+                      </p>
+                      <span className="inline-block text-[10px] text-slate-400 font-mono mt-0.5 pl-0.5">
+                        Disp: {qty} {uom}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-slate-800 text-xs truncate max-w-[220px]">
+                        {collapsedItem?.partNumber || dispProduct?.code || '—'}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate max-w-[220px]">
+                        {collapsedItem?.partName || dispProduct?.name || (isType1 ? 'Same as Dispatched' : 'Converted Product')}
+                      </p>
+                    </td>
+                    {!isType1 && (
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        {allBins.find((b: any) => b.id === (collapsedItem?.outputBinId || collapsedItem?.returnTargetBinId || collapsedItem?.binId))?.code || '—'}
+                      </td>
+                    )}
+                    {isType1 ? (
+                      <td className="px-4 py-3 text-right font-mono text-sm font-semibold text-slate-800 tabular-nums">
+                        {qty} {uom}
+                      </td>
+                    ) : (
+                      <>
+                        <td className="px-4 py-3 text-right font-mono text-sm font-semibold text-slate-700 tabular-nums">{qty}</td>
+                        <td className="px-4 py-3 text-right font-mono text-sm font-bold text-slate-800 tabular-nums">{qty}</td>
+                        <td className="px-4 py-3 text-center text-xs text-slate-500">0</td>
+                      </>
+                    )}
+                    <td className="px-4 py-3 text-right font-mono text-sm font-semibold text-slate-800 tabular-nums">
+                      {ret} {uom}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-sm font-semibold text-slate-800 tabular-nums">
+                      {rem} {uom}
+                    </td>
+                  </tr>
+                );
+              })
+            ) : fields.map((field, index) => {
               const originalItem =
                 dc.items?.find((item: any) => item.id === (field as any).itemId) || dc.items?.[index];
               const dispProduct = products?.find((p: any) => p.id === originalItem?.productId);
@@ -159,9 +222,14 @@ export function ReconciliationGrid({
                         {originalItem?.poPartLabel || originalItem?.partNumber || dispProduct?.code || originalItem?.product?.code || originalItem?.productId}
                       </p>
                       {isProductionQcMode(originalItem?.qcMode) && (
-                        <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toast('Do the QC in Production', { icon: 'ℹ️' })}
+                          className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0 cursor-pointer hover:bg-indigo-100"
+                          title="Do the QC in Production"
+                        >
                           Do QC in Production
-                        </span>
+                        </button>
                       )}
                       {isBothQcMode(originalItem?.qcMode) && (
                         <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 shrink-0">

@@ -28,6 +28,12 @@ import {
 } from './entities/delivery-challan.entity.js';
 import { DeliveryChallanItem } from './entities/delivery-challan-item.entity.js';
 import { SalesOrderComponent, ScStatus } from '../sc/entities/sc.entity.js';
+import {
+  extractGradeTag,
+  gradesMatchExact,
+  normMatchText,
+  roundDcQty,
+} from './utils/vendor-dc-match.util.js';
 
 class LinkExistingDcItemDto {
   @IsUUID()
@@ -36,19 +42,6 @@ class LinkExistingDcItemDto {
   @IsOptional()
   @IsBoolean()
   confirmProductMismatch?: boolean;
-}
-
-function normText(s?: string | null): string {
-  return (s || '').trim().replace(/\s+/g, ' ').toUpperCase();
-}
-
-function extractGradeTag(s?: string | null): 'HM' | 'LM' | null {
-  const upper = (s || '').toUpperCase();
-  const hasHm = /\bHM\b/.test(upper);
-  const hasLm = /\bLM\b/.test(upper);
-  if (hasHm && !hasLm) return 'HM';
-  if (hasLm && !hasHm) return 'LM';
-  return null;
 }
 
 @Controller('api/vendor-dc-requests')
@@ -112,29 +105,75 @@ export class VendorDcRequestUiController {
       },
     });
 
-    return rows.map((r) => ({
-      id: r.id,
-      requestId: r.requestId,
-      status: r.status,
-      verificationMode: r.verificationMode,
-      qcMode: process.env.VENDOR_DC_V2_ENABLED === 'true' ? (r.qcMode ?? null) : null,
-      vendorId: r.vendorId,
-      vendorName: r.vendor?.name ?? '',
-      rmScId: r.rmScId ?? null,
-      scNumber: r.scNumber,
-      poNumber: r.poNumber ?? null,
-      productName: r.productName,
-      operationName: r.operationName,
-      quantity: Number(r.quantity),
-      notes: r.notes ?? null,
-      dcId: r.dcId ?? null,
-      dcNumber: r.dcNumber ?? r.dc?.challanNumber ?? null,
-      dcItemId: r.dcItemId ?? null,
-      dcStatus: r.dc?.status ?? null,
-      createdAt: r.createdAt.toISOString(),
-      dcRaisedAt: r.dcRaisedAt ? r.dcRaisedAt.toISOString() : null,
-      cancelledAt: r.cancelledAt ? r.cancelledAt.toISOString() : null,
-    }));
+    const requestIds = rows.map((r) => r.requestId);
+    const linkedItems =
+      requestIds.length > 0
+        ? await this.dcItemRepo.find({
+            where: { requestId: In(requestIds) },
+            relations: {
+              challan: { vendor: true },
+            },
+            order: { createdAt: 'ASC', id: 'ASC' },
+          })
+        : [];
+    const linesByReqId = new Map<string, any[]>();
+    for (const it of linkedItems) {
+      if (!it.requestId || !it.challan) continue;
+      const list = linesByReqId.get(it.requestId) ?? [];
+      const linePending = roundDcQty(Number(it.qcPendingQty ?? 0));
+      const linePassed = roundDcQty(Number(it.qcPassedQty ?? 0));
+      const lineRejected = roundDcQty(Number(it.qcRejectedQty ?? 0));
+      list.push({
+        dcId: it.challanId,
+        dcNumber: it.challan.challanNumber,
+        dcItemId: it.id,
+        vendorId: it.challan.vendorId,
+        vendorName: it.challan.vendor?.name ?? '',
+        quantity: roundDcQty(Number(it.quantityDispatched ?? 0)),
+        dcStatus: it.challan.status,
+        returnedQty: roundDcQty(linePending + linePassed + lineRejected),
+        qcPendingQty: linePending,
+        qcPassedQty: linePassed,
+        qcRejectedQty: lineRejected,
+      });
+      linesByReqId.set(it.requestId, list);
+    }
+
+    return rows.map((r) => {
+      const dcLines = linesByReqId.get(r.requestId) ?? [];
+      const raisedQty = roundDcQty(
+        dcLines.reduce((sum, l) => sum + Number(l.quantity), 0),
+      );
+      const pendingQty = roundDcQty(Math.max(0, Number(r.quantity) - raisedQty));
+      const effectiveStatus =
+        dcLines.length > 0 ? VendorDcRequestStatus.DC_RAISED : r.status;
+      return {
+        id: r.id,
+        requestId: r.requestId,
+        status: effectiveStatus,
+        verificationMode: r.verificationMode,
+        qcMode: process.env.VENDOR_DC_V2_ENABLED === 'true' ? (r.qcMode ?? null) : null,
+        vendorId: r.vendorId,
+        vendorName: r.vendor?.name ?? '',
+        rmScId: r.rmScId ?? null,
+        scNumber: r.scNumber,
+        poNumber: r.poNumber ?? null,
+        productName: r.productName,
+        operationName: r.operationName,
+        quantity: Number(r.quantity),
+        raisedQty,
+        pendingQty,
+        dcLines,
+        notes: r.notes ?? null,
+        dcId: r.dcId ?? dcLines[0]?.dcId ?? null,
+        dcNumber: r.dcNumber ?? r.dc?.challanNumber ?? dcLines[0]?.dcNumber ?? null,
+        dcItemId: r.dcItemId ?? dcLines[0]?.dcItemId ?? null,
+        dcStatus: r.dc?.status ?? dcLines[0]?.dcStatus ?? null,
+        createdAt: r.createdAt.toISOString(),
+        dcRaisedAt: r.dcRaisedAt ? r.dcRaisedAt.toISOString() : null,
+        cancelledAt: r.cancelledAt ? r.cancelledAt.toISOString() : null,
+      };
+    });
   }
 
   @Get('scs')
@@ -172,9 +211,20 @@ export class VendorDcRequestUiController {
     if (!request) {
       throw new NotFoundException(`Vendor DC request ${requestId} not found`);
     }
-    if (request.status !== VendorDcRequestStatus.PENDING) {
+    if (request.status === VendorDcRequestStatus.CANCELLED) {
+      throw new ConflictException(`Request ${requestId} is CANCELLED`);
+    }
+
+    const existingLinked = await this.dcItemRepo.find({
+      where: { requestId: request.requestId },
+    });
+    const raisedQty = roundDcQty(
+      existingLinked.reduce((sum, it) => sum + Number(it.quantityDispatched ?? 0), 0),
+    );
+    const pendingQty = roundDcQty(Math.max(0, Number(request.quantity) - raisedQty));
+    if (pendingQty <= 0.0001) {
       throw new ConflictException(
-        `Request ${requestId} is ${request.status}, expected PENDING`,
+        `Request ${requestId} is already fully linked (${raisedQty}/${Number(request.quantity)})`,
       );
     }
 
@@ -202,27 +252,24 @@ export class VendorDcRequestUiController {
       .getMany();
 
     const reqGrade = extractGradeTag(request.productName);
-    const reqProdNorm = normText(request.productName);
-    const reqQty = Number(request.quantity);
+    const reqProdNorm = normMatchText(request.productName);
 
     return rows.map((item) => {
       const dc = item.challan;
       const itemLabel = item.partName || item.poPartLabel || item.partNumber || '';
       const itemGrade = extractGradeTag(itemLabel);
-      const hmLmConflict =
-        (reqGrade === 'HM' && itemGrade === 'LM') ||
-        (reqGrade === 'LM' && itemGrade === 'HM');
+      const hmLmConflict = !gradesMatchExact(request.productName, itemLabel);
       const vendorMatch = dc.vendorId === request.vendorId;
-      const qtyMatch = Math.abs(Number(item.quantityDispatched) - reqQty) <= 0.0001;
-      const exactProductMatch = normText(itemLabel) === reqProdNorm;
-      const canLink = vendorMatch && qtyMatch && !hmLmConflict;
-      const blockReason = !vendorMatch
-        ? `Vendor mismatch (DC: ${dc.vendor?.name ?? dc.vendorId}, Request: ${request.vendor?.name ?? request.vendorId})`
-        : !qtyMatch
-          ? `Quantity mismatch (DC: ${Number(item.quantityDispatched)}, Request: ${reqQty})`
-          : hmLmConflict
-            ? `Grade mismatch (${reqGrade} request cannot link to ${itemGrade} DC line)`
-            : null;
+      const itemQty = roundDcQty(Number(item.quantityDispatched));
+      const qtyFits = itemQty <= pendingQty + 0.0001;
+      const exactProductMatch = normMatchText(itemLabel) === reqProdNorm;
+      const canLink = qtyFits && !hmLmConflict;
+      const excess = roundDcQty(Math.max(0, itemQty - pendingQty));
+      const blockReason = !qtyFits
+        ? `Quantity (${itemQty}) exceeds pending request qty (${pendingQty}). Split into ${pendingQty} (linked) and ${excess} (separate line).`
+        : hmLmConflict
+          ? `Grade mismatch (${reqGrade ?? 'no grade'} request cannot link to ${itemGrade ?? 'no grade'} DC line)`
+          : null;
 
       return {
         dcId: dc.id,
@@ -235,13 +282,14 @@ export class VendorDcRequestUiController {
         scId: item.scId ?? null,
         scNumber: item.sc?.scNumber ?? request.scNumber,
         productName: itemLabel,
-        quantityDispatched: Number(item.quantityDispatched),
+        quantityDispatched: itemQty,
+        pendingRequestQty: pendingQty,
         actualReceivedQty: Number(item.actualReceivedQty ?? 0),
         qcPendingQty: Number(item.qcPendingQty ?? 0),
         qcPassedQty: Number(item.qcPassedQty ?? 0),
         qcRejectedQty: Number(item.qcRejectedQty ?? 0),
         vendorMatch,
-        qtyMatch,
+        qtyMatch: qtyFits,
         exactProductMatch,
         hmLmConflict,
         canLink,
@@ -272,10 +320,10 @@ export class VendorDcRequestUiController {
       if (!request) {
         throw new NotFoundException(`Vendor DC request ${requestId} not found`);
       }
-      if (request.status !== VendorDcRequestStatus.PENDING) {
+      if (request.status === VendorDcRequestStatus.CANCELLED) {
         throw new ConflictException({
-          code: 'REQUEST_NOT_PENDING',
-          message: `Request ${requestId} is ${request.status}, expected PENDING`,
+          code: 'REQUEST_CANCELLED',
+          message: `Request ${requestId} is CANCELLED`,
         });
       }
 
@@ -304,21 +352,21 @@ export class VendorDcRequestUiController {
         throw new BadRequestException('Only Type 1 (Production Process Outward) DC lines can be linked');
       }
 
-      // D1: Hard-block vendor mismatch (no override)
-      if (dc.vendorId !== request.vendorId) {
+      // Allow part quantity up to remaining pending request qty (different vendor allowed in S2)
+      const existingLinked = await queryRunner.manager
+        .getRepository(DeliveryChallanItem)
+        .find({ where: { requestId: request.requestId } });
+      const alreadyLinkedQty = roundDcQty(
+        existingLinked.reduce((sum, it) => sum + Number(it.quantityDispatched ?? 0), 0),
+      );
+      const reqQty = roundDcQty(Number(request.quantity));
+      const pendingQty = roundDcQty(Math.max(0, reqQty - alreadyLinkedQty));
+      const itemQty = roundDcQty(Number(item.quantityDispatched));
+      if (itemQty > pendingQty + 0.0001) {
+        const excess = roundDcQty(itemQty - pendingQty);
         throw new ConflictException({
-          code: 'VENDOR_MISMATCH',
-          message: 'Vendor mismatch: existing DC vendor must match the Production request vendor',
-        });
-      }
-
-      // D2: Exact quantity match only
-      const reqQty = Number(request.quantity);
-      const itemQty = Number(item.quantityDispatched);
-      if (Math.abs(itemQty - reqQty) > 0.0001) {
-        throw new ConflictException({
-          code: 'QUANTITY_MISMATCH',
-          message: `Quantity mismatch: DC line qty (${itemQty}) must equal request qty (${reqQty})`,
+          code: 'QTY_EXCEEDS_REQUEST_PENDING',
+          message: `DC line qty (${itemQty}) exceeds pending request qty (${pendingQty}). Please split into ${pendingQty} (linked) and ${excess} (separate line).`,
         });
       }
 
@@ -330,22 +378,19 @@ export class VendorDcRequestUiController {
         });
       }
 
-      // D4: HM <-> LM mutual exclusion
+      // HM/LM exact match
       const reqGrade = extractGradeTag(request.productName);
       const itemLabel = item.partName || item.poPartLabel || item.partNumber || '';
       const itemGrade = extractGradeTag(itemLabel);
-      if (
-        (reqGrade === 'HM' && itemGrade === 'LM') ||
-        (reqGrade === 'LM' && itemGrade === 'HM')
-      ) {
+      if (!gradesMatchExact(request.productName, itemLabel)) {
         throw new ConflictException({
           code: 'HM_LM_MISMATCH',
-          message: `${reqGrade} request cannot be linked to an ${itemGrade} DC line`,
+          message: `Grade mismatch: ${reqGrade ?? 'no grade'} request cannot be linked to ${itemGrade ?? 'no grade'} DC line`,
         });
       }
 
       // Require explicit confirmation when DC line product differs from request product
-      const exactProductMatch = normText(itemLabel) === normText(request.productName);
+      const exactProductMatch = normMatchText(itemLabel) === normMatchText(request.productName);
       if (!exactProductMatch && dto.confirmProductMismatch !== true) {
         throw new ConflictException({
           code: 'PRODUCT_MISMATCH_CONFIRMATION_REQUIRED',
@@ -353,25 +398,14 @@ export class VendorDcRequestUiController {
         });
       }
 
-      // Check existing DC item isn't already linked in vendor_dc_requests
-      const existingByItem = await queryRunner.manager
-        .getRepository(VendorDcRequest)
-        .findOne({ where: { dcItemId: item.id } });
-      if (existingByItem) {
-        throw new ConflictException({
-          code: 'DC_ITEM_ALREADY_LINKED',
-          message: `DC line item ${dto.dcItemId} is already linked to request ${existingByItem.requestId}`,
-        });
-      }
-
       item.requestId = request.requestId;
       await queryRunner.manager.getRepository(DeliveryChallanItem).save(item);
 
       request.status = VendorDcRequestStatus.DC_RAISED;
-      request.dcId = dc.id;
-      request.dcItemId = item.id;
-      request.dcNumber = dc.challanNumber;
-      request.dcRaisedAt = new Date();
+      if (!request.dcId) request.dcId = dc.id;
+      if (!request.dcItemId) request.dcItemId = item.id;
+      if (!request.dcNumber) request.dcNumber = dc.challanNumber;
+      if (!request.dcRaisedAt) request.dcRaisedAt = new Date();
       if (!request.rmScId && item.scId) {
         request.rmScId = item.scId;
       }
