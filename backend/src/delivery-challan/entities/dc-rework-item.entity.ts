@@ -19,6 +19,7 @@ export enum ReworkItemStatus {
   PENDING_ACK = 'PENDING_ACK',
   MARKED_OKAY = 'MARKED_OKAY',
   RE_DISPATCHED = 'RE_DISPATCHED',
+  CLOSED_NO_REWORK = 'CLOSED_NO_REWORK',
 }
 
 @Entity('dc_rework_items')
@@ -103,6 +104,12 @@ export class DcReworkItem {
 
   @Column({ name: 'original_vendor_name', type: 'varchar', length: 255 })
   originalVendorName: string;
+
+  @Column({ name: 'suggested_vendor_id', type: 'uuid', nullable: true })
+  suggestedVendorId?: string | null;
+
+  @Column({ name: 'suggested_vendor_name', type: 'varchar', length: 255, nullable: true })
+  suggestedVendorName?: string | null;
 
   @Column({ name: 'rejected_qty', type: 'numeric', precision: 12, scale: 3 })
   rejectedQty: number;

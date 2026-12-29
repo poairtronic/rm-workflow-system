@@ -66,6 +66,9 @@ export class VendorDcQcVerdict {
   @Column({ name: 'qc_mode', type: 'varchar', length: 16, nullable: true })
   qcMode?: string | null;
 
+  @Column({ name: 'action', type: 'varchar', length: 24, nullable: true })
+  action?: string | null;
+
   @Column({ name: 'is_final', type: 'boolean', nullable: true })
   isFinal?: boolean | null;
 

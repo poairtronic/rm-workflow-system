@@ -47,8 +47,9 @@ export function stripGradeTag(value?: string | null): string {
 }
 
 /**
- * Collapses HM/LM items for read-only DC view / custody board display only.
- * Never used for inward or RM QC screens.
+ * Collapses HM/LM items AND linked+unlinked overflow splits sharing the same
+ * (SC, processName, base product name) for read-only DC view / custody board display only.
+ * Never merges different operations, and never used for inward or RM QC screens.
  */
 export function collapseSetItemsForDisplay(items: any[]): any[] {
   const result: any[] = [];
@@ -57,11 +58,7 @@ export function collapseSetItemsForDisplay(items: any[]): any[] {
   for (const item of items || []) {
     const label = item.poPartLabel || item.partName || item.product?.name || '';
     const grade = extractGradeTag(label);
-    if (!grade) {
-      result.push(item);
-      continue;
-    }
-    const baseName = stripGradeTag(label);
+    const baseName = grade ? stripGradeTag(label) : String(label).trim();
     const scKey = String(item.scId || item.sc?.scNumber || '').trim().toUpperCase();
     const procKey = String(item.processName || '').trim().toUpperCase();
     const baseKey = baseName.replace(/\s+/g, ' ').toUpperCase();
@@ -70,12 +67,16 @@ export function collapseSetItemsForDisplay(items: any[]): any[] {
 
     if (existingPos === undefined) {
       groupIdx.set(key, result.length);
-      result.push({
-        ...item,
-        partName: baseName,
-        poPartLabel: item.poPartLabel ? stripGradeTag(item.poPartLabel) : item.poPartLabel,
-        __displayUom: 'NOS',
-      });
+      result.push(
+        grade
+          ? {
+              ...item,
+              partName: baseName,
+              poPartLabel: item.poPartLabel ? stripGradeTag(item.poPartLabel) : item.poPartLabel,
+              __displayUom: 'NOS',
+            }
+          : item,
+      );
     } else {
       const target = result[existingPos];
       const nextDisp = Number(
@@ -96,13 +97,19 @@ export function collapseSetItemsForDisplay(items: any[]): any[] {
       );
       result[existingPos] = {
         ...target,
+        ...(grade
+          ? {
+              partName: baseName,
+              poPartLabel: item.poPartLabel ? stripGradeTag(item.poPartLabel) : target.poPartLabel,
+              __displayUom: 'NOS',
+            }
+          : {}),
         quantityDispatched: nextDisp,
         quantity: nextDisp,
         qcPassedQty: nextPassed,
         qcRejectedQty: nextRejected,
         qcPendingQty: nextPending,
         quantityReturned: nextReturned,
-        __displayUom: 'NOS',
       };
     }
   }

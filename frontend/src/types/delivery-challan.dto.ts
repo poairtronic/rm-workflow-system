@@ -58,6 +58,8 @@ export interface DcReworkItemDto {
   uom: string;
   originalVendorId: string;
   originalVendorName: string;
+  suggestedVendorId?: string | null;
+  suggestedVendorName?: string | null;
   rejectedQty: number;
   qcRemarks?: string | null;
   reworkStatus: 'PENDING_ACK' | 'MARKED_OKAY' | 'RE_DISPATCHED';

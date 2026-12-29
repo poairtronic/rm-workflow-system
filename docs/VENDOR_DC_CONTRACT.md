@@ -61,7 +61,27 @@ All existing fields are kept unchanged. `status` is `"DC_RAISED"` once **any** l
   "cancelledAt": "ISO-8601 | null",
   "dcLineClosed": false,
   "rmVerdictRecord": null,
-  "reworkCycles": []
+  "reworkCycles": [
+    {
+      "reworkRef": "uuid",
+      "parentReworkRef": "uuid | null",
+      "rmReworkItemId": "uuid",
+      "status": "PENDING_ACK | MARKED_OKAY | RE_DISPATCHED | QC_PENDING | PARTIALLY_RETURNED | PASSED | FAILED_REWORK | CLOSED_NO_REWORK",
+      "quantity": 10,
+      "reworkDcId": "uuid | null",
+      "reworkDcNumber": "SDC/2627/0050 | null",
+      "reworkVendorId": "uuid | null (actual rework DC vendor)",
+      "reworkVendorName": "string | null",
+      "suggestedVendorId": "uuid | null (Production's chosen vendor from rmVendorId)",
+      "suggestedVendorName": "string | null",
+      "vendorChanged": false,
+      "dispatchedAt": "ISO-8601 | null",
+      "totalReturnedQty": 0,
+      "qcPendingQty": 0,
+      "qcPassedQty": 0,
+      "qcRejectedQty": 0
+    }
+  ]
 }
 ```
 
@@ -69,18 +89,23 @@ Notes:
 - `pendingQty = max(0, quantity - sum(dcLines[].quantity))`.
 - If RM changes the vendor when raising a DC or auto-links a DC with a different vendor, the actual vendor is reported per line in `dcLines[].vendorId` and `dcLines[].vendorName`.
 - Top-level `totalReturnedQty`, `qcPendingQty`, `qcPassedQty`, `qcRejectedQty`, and `actualReceivedQty` are summed across all linked `dcLines`.
+- `dcLineClosed` is **`false`** while any rework is open or merely `RE_DISPATCHED`. A rework item counts as settled only when its status is `CLOSED_NO_REWORK`, or its rework DC / cycle has returned and fully passed/rejected (`qcPendingQty === 0` and `qcPassedQty + qcRejectedQty >= quantity`).
+- `vendorChanged` is `true` when RM dispatched the rework to a different vendor than `suggestedVendorId`.
 
 ---
 
 ## 2. `POST /api/integration/vendor-dc-requests/:requestId/qc-verdict`
 
-Submits a Production QC verdict for a linked DC line.
+Submits a Production QC verdict for a linked DC line (including new-vendor rework DCs linked via `dc_rework_items`).
 
 ### Request Body
 ```json
 {
   "verdictId": "uuid (idempotency key)",
   "dcItemId": "uuid (optional when request has 1 line; REQUIRED when request has >1 lines)",
+  "action": "PASS | REWORK | CLOSE_NO_REWORK (optional; when set, quantity is used)",
+  "quantity": 40,
+  "rmVendorId": "uuid (optional; on REWORK, preselects this vendor in RM Rework tab)",
   "passedQty": 40,
   "rejectedQty": 0,
   "remarks": "string | null",
@@ -91,11 +116,20 @@ Submits a Production QC verdict for a linked DC line.
 }
 ```
 
+### Action Behaviour (S4)
+- `PASS`: closes `quantity` (`passedQty = quantity`, `rejectedQty = 0`). Moves the line out of Quality Check and closes the DC when all lines are accounted.
+- `REWORK`: moves `quantity` to `qcRejectedQty`, creates a `dc_rework_items` entry (`PENDING_ACK`) in RM's Rework tab with `rmVendorId` preselected (RM may change it; `vendorChanged` reports the change to Production). Same vendor keeps the DC number; new vendor gets a new DC number.
+- `CLOSE_NO_REWORK`: moves `quantity` to `qcRejectedQty`, records a terminal `dc_rework_items` entry with status `CLOSED_NO_REWORK` (no rework DC created).
+- Legacy requests omitting `action` continue to use `passedQty` and `rejectedQty` unchanged.
+- In a set (`HM`/`LM`), target only the failed gauge's `dcItemId`.
+- All rework DCs of `PRODUCTION`-QC items (including new-vendor rework DCs) block manual RM QC (`409`).
+
 ### Response (`200 OK`)
 ```json
 {
   "verdictId": "uuid",
   "requestId": "uuid",
+  "action": "PASS",
   "qcPendingQty": 0,
   "qcPassedQty": 40,
   "qcRejectedQty": 0,

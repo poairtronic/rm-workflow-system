@@ -83,8 +83,9 @@ export function baseProductMatch(
 }
 
 /**
- * Collapses HM/LM set line items into one display line (name without HM/LM, summed qty, UOM 'NOS').
- * Non-set items (no HM/LM tag) are returned untouched in original order.
+ * Collapses HM/LM set line items AND linked+unlinked overflow splits sharing the same
+ * (SC, processName, base product name) into one display line (name without HM/LM, summed qty).
+ * Different operations (processName) are never merged.
  */
 export function collapseSetDisplayLines<
   T extends {
@@ -104,23 +105,22 @@ export function collapseSetDisplayLines<
   for (const item of items) {
     const label = item.partName || item.productName || '';
     const grade = extractGradeTag(label);
-    if (!grade) {
-      result.push(item);
-      continue;
-    }
-
-    const baseName = stripGradeTag(label);
+    const baseName = grade ? stripGradeTag(label) : String(label).trim();
     const key = `${normMatchText(item.scNumber)}|${normMatchText(item.processName)}|${normMatchText(baseName)}`;
     const existingPos = groupIdx.get(key);
 
     if (existingPos === undefined) {
       groupIdx.set(key, result.length);
-      result.push({
-        ...item,
-        productName: baseName,
-        partName: baseName,
-        uom: 'NOS',
-      });
+      result.push(
+        grade
+          ? {
+              ...item,
+              productName: baseName,
+              partName: baseName,
+              uom: 'NOS',
+            }
+          : item,
+      );
     } else {
       const target = result[existingPos];
       const nextDispatched = roundDcQty(
@@ -132,6 +132,7 @@ export function collapseSetDisplayLines<
           : undefined;
       result[existingPos] = {
         ...target,
+        ...(grade ? { productName: baseName, partName: baseName, uom: 'NOS' } : {}),
         quantityDispatched: nextDispatched,
         ...(nextReturned !== undefined ? { quantityReturned: nextReturned } : {}),
         ...(target.quantityOutstanding !== undefined || item.quantityOutstanding !== undefined
@@ -141,7 +142,6 @@ export function collapseSetDisplayLines<
               ),
             }
           : {}),
-        uom: 'NOS',
       };
     }
   }

@@ -108,6 +108,13 @@ export function ReworkQueueTable({ onSelectDc, challans }: ReworkQueueTableProps
             Re-Dispatched
           </span>
         );
+      case 'CLOSED_NO_REWORK':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-200 text-slate-800 border border-slate-300">
+            <CheckCircle2 className="w-3 h-3 text-slate-600" />
+            Closed (No Rework)
+          </span>
+        );
       default:
         return (
           <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">
@@ -224,7 +231,14 @@ export function ReworkQueueTable({ onSelectDc, challans }: ReworkQueueTableProps
 
                       {/* Vendor */}
                       <td className="px-5 py-2 text-xs text-slate-700 font-medium">
-                        {item.originalVendorName}
+                        <div>{item.originalVendorName}</div>
+                        {item.suggestedVendorName &&
+                          item.suggestedVendorId &&
+                          item.suggestedVendorId !== item.originalVendorId && (
+                            <div className="text-[10px] text-indigo-700 font-semibold">
+                              Production chose: {item.suggestedVendorName}
+                            </div>
+                          )}
                       </td>
 
                       {/* Rejected Qty */}

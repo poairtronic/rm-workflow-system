@@ -298,16 +298,30 @@ export class DeliveryChallanService {
           } else {
             const pendingQty = getRemainingPendingForReq(linkedRequest);
             if (itemQty > pendingQty + 0.0001) {
-              const excess = roundDcQty(itemQty - pendingQty);
-              throw new BadRequestException({
-                code: 'QTY_EXCEEDS_REQUEST_PENDING',
-                message: `Quantity (${itemQty}) exceeds pending request quantity (${pendingQty}) for ${linkedRequest.scNumber} — ${linkedRequest.productName} (${linkedRequest.operationName}). Please split into ${pendingQty} (linked) and ${excess} (separate line).`,
-              });
+              // Link up to pendingQty; save any excess as an unlinked row (no block)
+              const linkedPart = roundDcQty(pendingQty);
+              const extraPart = roundDcQty(itemQty - pendingQty);
+              const parts: Array<{ partName: string; qty: number; linkedReq: VendorDcRequest | null }> = [];
+              if (linkedPart > 0.0001) {
+                parts.push({ partName: linkedRequest.productName, qty: linkedPart, linkedReq: linkedRequest });
+                txAllocatedQtyMap.set(
+                  rid,
+                  roundDcQty((txAllocatedQtyMap.get(rid) ?? 0) + linkedPart),
+                );
+              }
+              if (extraPart > 0.0001) {
+                parts.push({ partName: linkedRequest.productName, qty: extraPart, linkedReq: null });
+              }
+              const idx = dto.items.indexOf(itemDto);
+              if (idx >= 0) {
+                expandedSetPartsByItemIndex.set(idx, parts);
+              }
+            } else {
+              txAllocatedQtyMap.set(
+                rid,
+                roundDcQty((txAllocatedQtyMap.get(rid) ?? 0) + itemQty),
+              );
             }
-            txAllocatedQtyMap.set(
-              rid,
-              roundDcQty((txAllocatedQtyMap.get(rid) ?? 0) + itemQty),
-            );
           }
 
           // HM/LM exact match for linked Production request lines only (manual lines unchanged)
@@ -639,6 +653,7 @@ export class DeliveryChallanService {
                 { scId: targetScId, scNumber: sc.scNumber },
               )
               .orderBy('r.created_at', 'ASC')
+              .addOrderBy('r.id', 'ASC')
               .getMany();
             candidateReqs = rawCandidates.filter(
               (r) => !explicitRequestIds.has(r.requestId),
@@ -665,65 +680,39 @@ export class DeliveryChallanService {
             (r) => extractGradeTag(r.productName) === null,
           );
 
-          const autoLinkSide = (
-            sideLabel: 'HM' | 'LM',
+          // Allocates oldest matching requests first; any leftover qty becomes an unlinked row.
+          const allocateOldestFirst = (
+            sideLabel: string,
             sideReqs: VendorDcRequest[],
-            sideQty: number,
-          ): VendorDcRequest | null => {
-            if (sideReqs.length === 0 || sideQty <= 0) return null;
-            let chosenReq: VendorDcRequest | null = null;
-            if (sideReqs.length === 1) {
-              chosenReq = sideReqs[0];
-            } else {
-              const byVendorAndQty = sideReqs.filter(
-                (r) =>
-                  r.vendorId === dto.vendorId &&
-                  Math.abs(sideQty - getRemainingPendingForReq(r)) <= 0.0001,
+            budgetQty: number,
+          ): Array<{ partName: string; qty: number; linkedReq: VendorDcRequest | null }> => {
+            const out: Array<{ partName: string; qty: number; linkedReq: VendorDcRequest | null }> = [];
+            let rem = roundDcQty(budgetQty);
+            for (const req of sideReqs) {
+              if (rem <= 0.0001) break;
+              const pending = roundDcQty(getRemainingPendingForReq(req));
+              if (pending <= 0.0001) continue;
+              const alloc = roundDcQty(Math.min(rem, pending));
+              if (alloc <= 0.0001) continue;
+              linkedRequestMap.set(req.requestId, req);
+              txAllocatedQtyMap.set(
+                req.requestId,
+                roundDcQty((txAllocatedQtyMap.get(req.requestId) ?? 0) + alloc),
               );
-              if (byVendorAndQty.length === 1) {
-                chosenReq = byVendorAndQty[0];
-              } else {
-                throw new ConflictException({
-                  code: 'OPERATION_SELECTION_REQUIRED',
-                  message: `Multiple pending Production requests match ${sc?.scNumber ?? ''} — ${baseName} ${sideLabel}. Please select which operation this ${sideLabel} part belongs to.`,
-                  manualItemIndex: itemIndex,
-                  scNumber: sc?.scNumber ?? '',
-                  productName: `${baseName} ${sideLabel}`,
-                  quantity: sideQty,
-                  candidates: sideReqs.map((r) => ({
-                    requestId: r.requestId,
-                    scNumber: r.scNumber,
-                    productName: r.productName,
-                    operationName: r.operationName,
-                    vendorId: r.vendorId,
-                    vendorName: r.vendor?.name ?? '',
-                    quantity: Number(r.quantity),
-                    pendingQty: getRemainingPendingForReq(r),
-                    qcMode: r.qcMode ?? null,
-                  })),
-                });
-              }
+              out.push({ partName: sideLabel, qty: alloc, linkedReq: req });
+              rem = roundDcQty(rem - alloc);
             }
-
-            const pendingQty = getRemainingPendingForReq(chosenReq);
-            if (sideQty > pendingQty + 0.0001) {
-              const excess = roundDcQty(sideQty - pendingQty);
-              throw new BadRequestException({
-                code: 'QTY_EXCEEDS_REQUEST_PENDING',
-                message: `Quantity (${sideQty}) exceeds pending request quantity (${pendingQty}) for ${chosenReq.scNumber} — ${chosenReq.productName} (${chosenReq.operationName}). Please split into ${pendingQty} (linked) and ${excess} (separate line).`,
-              });
+            if (rem > 0.0001) {
+              out.push({ partName: sideLabel, qty: rem, linkedReq: null });
             }
-
-            linkedRequestMap.set(chosenReq.requestId, chosenReq);
-            txAllocatedQtyMap.set(
-              chosenReq.requestId,
-              roundDcQty((txAllocatedQtyMap.get(chosenReq.requestId) ?? 0) + sideQty),
-            );
-            return chosenReq;
+            return out;
           };
 
           if (isRealSetLine && !hasUnSplitPendingReq) {
-            // Po picks: always split rmItem.isSet === true into HM & LM (except when guard applies)
+            // Set item (rmItem.isSet === true, no unsplit guard):
+            // 1. Reject fractional qty.
+            // 2. Fill pending HM/LM requests first (oldest first).
+            // 3. Distribute remaining qty equally; odd or single piece goes to HM. Never ask.
             const totalQty = Number(itemDto.quantityDispatched ?? 0);
             if (
               !Number.isFinite(totalQty) ||
@@ -744,115 +733,53 @@ export class DeliveryChallanService {
               (r) => extractGradeTag(r.productName) === 'LM',
             );
 
-            const hmPending =
-              hmReqs.length === 1 ? roundDcQty(getRemainingPendingForReq(hmReqs[0])) : null;
-            const lmPending =
-              lmReqs.length === 1 ? roundDcQty(getRemainingPendingForReq(lmReqs[0])) : null;
+            const hmPendingTotal = Math.floor(
+              roundDcQty(hmReqs.reduce((s, r) => s + getRemainingPendingForReq(r), 0)),
+            );
+            const lmPendingTotal = Math.floor(
+              roundDcQty(lmReqs.reduce((s, r) => s + getRemainingPendingForReq(r), 0)),
+            );
 
-            const hasExplicitSplit =
-              itemDto.hmQty !== undefined &&
-              itemDto.hmQty !== null &&
-              itemDto.lmQty !== undefined &&
-              itemDto.lmQty !== null;
+            // Fill pending requests first (fair half first, then leftover fills remaining pending, HM before LM)
+            const half = Math.floor(intTotal / 2);
+            let hmBudget = Math.min(hmPendingTotal, half);
+            let lmBudget = Math.min(lmPendingTotal, half);
+            let rem = intTotal - hmBudget - lmBudget;
 
-            let hmQty: number;
-            let lmQty: number;
-
-            if (hasExplicitSplit) {
-              hmQty = Number(itemDto.hmQty);
-              lmQty = Number(itemDto.lmQty);
-              if (
-                !Number.isInteger(hmQty) ||
-                !Number.isInteger(lmQty) ||
-                hmQty < 0 ||
-                lmQty < 0 ||
-                hmQty + lmQty !== intTotal
-              ) {
-                throw new BadRequestException({
-                  code: 'INVALID_SET_SPLIT',
-                  message: `HM (${hmQty}) + LM (${lmQty}) must be whole numbers summing to ${intTotal}.`,
-                });
-              }
-            } else {
-              const half = Math.floor(intTotal / 2);
-              const remainder = intTotal % 2;
-
-              if (remainder === 1) {
-                throw new ConflictException({
-                  code: 'SET_SPLIT_REQUIRED',
-                  reason: 'ODD_QTY',
-                  message:
-                    intTotal === 1
-                      ? `Single piece of ${baseName}: choose HM or LM.`
-                      : `Total qty ${intTotal} splits as ${half} HM + ${half} LM. Choose HM or LM for the remaining 1 piece.`,
-                  manualItemIndex: itemIndex,
-                  scNumber: sc?.scNumber ?? '',
-                  productName: baseName,
-                  totalQty: intTotal,
-                  equalHalf: half,
-                  remainder: 1,
-                  suggestedHmQty: half + 1,
-                  suggestedLmQty: half,
-                  hmPendingQty: hmPending,
-                  lmPendingQty: lmPending,
-                });
-              }
-
-              const hmExceeds = hmPending !== null && half > hmPending + 0.0001;
-              const lmExceeds = lmPending !== null && half > lmPending + 0.0001;
-              if (hmExceeds || lmExceeds) {
-                let suggestedHm = hmPending !== null ? Math.floor(hmPending) : half;
-                let suggestedLm = lmPending !== null ? Math.floor(lmPending) : half;
-                if (hmPending !== null && lmPending !== null) {
-                  if (suggestedHm + suggestedLm >= intTotal) {
-                    if (hmExceeds && !lmExceeds) {
-                      suggestedLm = intTotal - suggestedHm;
-                    } else if (lmExceeds && !hmExceeds) {
-                      suggestedHm = intTotal - suggestedLm;
-                    }
-                  }
-                } else if (hmPending !== null && lmPending === null) {
-                  suggestedHm = Math.min(half, Math.floor(hmPending));
-                  suggestedLm = intTotal - suggestedHm;
-                } else if (lmPending !== null && hmPending === null) {
-                  suggestedLm = Math.min(half, Math.floor(lmPending));
-                  suggestedHm = intTotal - suggestedLm;
-                }
-
-                throw new ConflictException({
-                  code: 'SET_SPLIT_REQUIRED',
-                  reason: 'UNEQUAL_PENDING',
-                  message: `Equal split (${half} HM + ${half} LM) exceeds pending quantity (HM: ${hmPending ?? 'no request'}, LM: ${lmPending ?? 'no request'}). Enter HM and LM quantities.`,
-                  manualItemIndex: itemIndex,
-                  scNumber: sc?.scNumber ?? '',
-                  productName: baseName,
-                  totalQty: intTotal,
-                  equalHalf: half,
-                  remainder: 0,
-                  suggestedHmQty: suggestedHm,
-                  suggestedLmQty: suggestedLm,
-                  hmPendingQty: hmPending,
-                  lmPendingQty: lmPending,
-                });
-              }
-
-              hmQty = half;
-              lmQty = half;
+            if (rem > 0 && hmPendingTotal > hmBudget) {
+              const add = Math.min(rem, hmPendingTotal - hmBudget);
+              hmBudget += add;
+              rem -= add;
+            }
+            if (rem > 0 && lmPendingTotal > lmBudget) {
+              const add = Math.min(rem, lmPendingTotal - lmBudget);
+              lmBudget += add;
+              rem -= add;
             }
 
-            const hmLinkedReq = autoLinkSide('HM', hmReqs, hmQty);
-            const lmLinkedReq = autoLinkSide('LM', lmReqs, lmQty);
+            // Distribute remaining unlinked pieces equally; odd piece goes to HM
+            if (rem > 0) {
+              if (hmBudget < lmBudget) {
+                const bal = Math.min(rem, lmBudget - hmBudget);
+                hmBudget += bal;
+                rem -= bal;
+              } else if (lmBudget < hmBudget) {
+                const bal = Math.min(rem, hmBudget - lmBudget);
+                lmBudget += bal;
+                rem -= bal;
+              }
+              hmBudget += Math.ceil(rem / 2);
+              lmBudget += Math.floor(rem / 2);
+            }
 
-            const parts: Array<{ partName: string; qty: number; linkedReq: VendorDcRequest | null }> = [];
-            if (hmQty > 0) {
-              parts.push({ partName: `${baseName} HM`, qty: hmQty, linkedReq: hmLinkedReq });
-            }
-            if (lmQty > 0) {
-              parts.push({ partName: `${baseName} LM`, qty: lmQty, linkedReq: lmLinkedReq });
-            }
+            const parts: Array<{ partName: string; qty: number; linkedReq: VendorDcRequest | null }> = [
+              ...allocateOldestFirst(`${baseName} HM`, hmReqs, hmBudget),
+              ...allocateOldestFirst(`${baseName} LM`, lmReqs, lmBudget),
+            ];
             expandedSetPartsByItemIndex.set(itemIndex, parts);
           } else if (vendorReqEnabled && v2Enabled && targetScId && sc && candidateReqs.length > 0) {
-            // Normal S2 auto-link (non-set item OR guarded set item with no HM/LM on pending request)
+            // Normal auto-link (non-set item OR guarded set item with no HM/LM on pending request):
+            // Fill oldest matching request first; any extra qty is saved as an unlinked row.
             const matching = candidateReqs
               .filter((r) => getRemainingPendingForReq(r) > 0.0001)
               .filter((r) =>
@@ -863,55 +790,12 @@ export class DeliveryChallanService {
 
             if (matching.length > 0) {
               const itemQty = roundDcQty(Number(itemDto.quantityDispatched ?? 0));
-              let chosenReq: VendorDcRequest | null = null;
-              if (matching.length === 1) {
-                chosenReq = matching[0];
-              } else {
-                const byVendorAndQty = matching.filter(
-                  (r) =>
-                    r.vendorId === dto.vendorId &&
-                    Math.abs(itemQty - getRemainingPendingForReq(r)) <= 0.0001,
-                );
-                if (byVendorAndQty.length === 1) {
-                  chosenReq = byVendorAndQty[0];
-                } else {
-                  throw new ConflictException({
-                    code: 'OPERATION_SELECTION_REQUIRED',
-                    message: `Multiple pending Production requests match ${sc.scNumber} — ${partName || 'item'}. Please select which operation this line belongs to.`,
-                    manualItemIndex: itemIndex,
-                    scNumber: sc.scNumber,
-                    productName: partName,
-                    quantity: itemQty,
-                    candidates: matching.map((r) => ({
-                      requestId: r.requestId,
-                      scNumber: r.scNumber,
-                      productName: r.productName,
-                      operationName: r.operationName,
-                      vendorId: r.vendorId,
-                      vendorName: r.vendor?.name ?? '',
-                      quantity: Number(r.quantity),
-                      pendingQty: getRemainingPendingForReq(r),
-                      qcMode: r.qcMode ?? null,
-                    })),
-                  });
-                }
+              const parts = allocateOldestFirst(partName || baseName, matching, itemQty);
+              if (parts.length === 1 && parts[0].linkedReq) {
+                autoLinkedByItemIndex.set(itemIndex, parts[0].linkedReq);
+              } else if (parts.length > 1 || (parts.length === 1 && parts[0].linkedReq)) {
+                expandedSetPartsByItemIndex.set(itemIndex, parts);
               }
-
-              const pendingQty = getRemainingPendingForReq(chosenReq);
-              if (itemQty > pendingQty + 0.0001) {
-                const excess = roundDcQty(itemQty - pendingQty);
-                throw new BadRequestException({
-                  code: 'QTY_EXCEEDS_REQUEST_PENDING',
-                  message: `Quantity (${itemQty}) exceeds pending request quantity (${pendingQty}) for ${chosenReq.scNumber} — ${chosenReq.productName} (${chosenReq.operationName}). Please split into ${pendingQty} (linked) and ${excess} (separate line).`,
-                });
-              }
-
-              autoLinkedByItemIndex.set(itemIndex, chosenReq);
-              linkedRequestMap.set(chosenReq.requestId, chosenReq);
-              txAllocatedQtyMap.set(
-                chosenReq.requestId,
-                roundDcQty((txAllocatedQtyMap.get(chosenReq.requestId) ?? 0) + itemQty),
-              );
             }
           }
         }
@@ -1036,6 +920,12 @@ export class DeliveryChallanService {
             }
           }
 
+          const groupProcessName =
+            itemDto.processName ||
+            expandedParts.find((p) => p.linkedReq?.operationName)?.linkedReq?.operationName ||
+            resolvedProcessName ||
+            null;
+
           for (const part of expandedParts) {
             const dcItem = queryRunner.manager.create(DeliveryChallanItem, {
               challanId: savedChallan.id,
@@ -1046,8 +936,7 @@ export class DeliveryChallanService {
               processName:
                 itemDto.processName ||
                 part.linkedReq?.operationName ||
-                resolvedProcessName ||
-                null,
+                groupProcessName,
               batchNumber: itemDto.batchNumber ?? null,
               description: itemDto.description ?? null,
               partNumber: partNumber ?? null,
@@ -2616,13 +2505,32 @@ export class DeliveryChallanService {
     if (!this.isVendorDcV2Enabled() || challans.length === 0) {
       return;
     }
+    const challanIds = challans.map((c) => c.id).filter(Boolean);
+    const reworkRows =
+      challanIds.length > 0
+        ? await this.dataSource.getRepository(DcReworkItem).find({
+            where: { reworkDcId: In(challanIds) },
+          })
+        : [];
+    const linkedReworksByDcId = new Map<string, DcReworkItem[]>();
+    for (const rw of reworkRows) {
+      if (!rw.requestId || !rw.reworkDcId) continue;
+      const list = linkedReworksByDcId.get(rw.reworkDcId) ?? [];
+      list.push(rw);
+      linkedReworksByDcId.set(rw.reworkDcId, list);
+    }
+
     const requestIds = Array.from(
-      new Set(
-        challans
+      new Set([
+        ...challans
           .flatMap((c) => c.items || [])
           .map((it) => it.requestId)
           .filter((rid): rid is string => Boolean(rid)),
-      ),
+        ...Array.from(linkedReworksByDcId.values())
+          .flat()
+          .map((rw) => rw.requestId)
+          .filter((rid): rid is string => Boolean(rid)),
+      ]),
     );
     if (requestIds.length === 0) {
       return;
@@ -2632,9 +2540,23 @@ export class DeliveryChallanService {
     });
     const reqMap = new Map(reqRows.map((r) => [r.requestId, r]));
     for (const c of challans) {
+      const dcReworks = linkedReworksByDcId.get(c.id) ?? [];
       for (const it of c.items || []) {
-        if (it.requestId) {
-          const linked = reqMap.get(it.requestId);
+        let effectiveReqId = it.requestId ?? null;
+        if (!effectiveReqId && dcReworks.length > 0) {
+          const matchedRw =
+            dcReworks.find(
+              (rw) =>
+                (rw.productId && rw.productId === it.productId) ||
+                (rw.productName && rw.productName === it.partName) ||
+                (rw.partNumber && rw.partNumber === it.partNumber),
+            ) ?? (dcReworks.length === 1 && (c.items?.length ?? 0) === 1 ? dcReworks[0] : null);
+          if (matchedRw?.requestId) {
+            effectiveReqId = matchedRw.requestId;
+          }
+        }
+        if (effectiveReqId) {
+          const linked = reqMap.get(effectiveReqId);
           if (linked) {
             (it as any).qcMode = linked.qcMode ?? null;
             (it as any).verificationMode = linked.verificationMode;
@@ -3374,6 +3296,9 @@ export class DeliveryChallanService {
       source?: 'manual' | 'integration';
       reworkRef?: string | null;
       parentReworkRef?: string | null;
+      action?: 'PASS' | 'REWORK' | 'CLOSE_NO_REWORK' | null;
+      suggestedVendorId?: string | null;
+      suggestedVendorName?: string | null;
     },
   ): Promise<{ challan: DeliveryChallan; notificationEvent: 'DC_CLOSED' | 'DC_PARTIALLY_RETURNED' }> {
     const source = options?.source ?? 'manual';
@@ -3407,10 +3332,34 @@ export class DeliveryChallanService {
     });
     challan.items = items;
 
+    // Also inherit Production-QC linkage for rework DCs (including new-vendor rework DCs)
+    const reworkRepo = manager.getRepository(DcReworkItem);
+    const dcReworkLinks =
+      typeof reworkRepo.find === 'function'
+        ? await reworkRepo.find({ where: { reworkDcId: challan.id } })
+        : [];
+    const linkedReworkLinks = dcReworkLinks.filter((rw) => Boolean(rw.requestId));
+
+    const resolveEffectiveRequestIdForItem = (item: DeliveryChallanItem): string | null => {
+      if (item.requestId) return item.requestId;
+      if (linkedReworkLinks.length === 0) return null;
+      const matched =
+        linkedReworkLinks.find(
+          (rw) =>
+            (rw.productId && rw.productId === item.productId) ||
+            (rw.productName && rw.productName === item.partName) ||
+            (rw.partNumber && rw.partNumber === item.partNumber),
+        ) ??
+        (linkedReworkLinks.length === 1 && challan.items.length === 1
+          ? linkedReworkLinks[0]
+          : null);
+      return matched?.requestId ?? null;
+    };
+
     const allLinkedRequestIds = Array.from(
       new Set(
         challan.items
-          .map((i) => i.requestId)
+          .map((i) => resolveEffectiveRequestIdForItem(i))
           .filter((rid): rid is string => Boolean(rid)),
       ),
     );
@@ -3428,7 +3377,10 @@ export class DeliveryChallanService {
       const submittedRequestIds = Array.from(
         new Set(
           dto.items
-            .map((inspectDto) => challan.items.find((i) => i.id === inspectDto.itemId)?.requestId)
+            .map((inspectDto) => {
+              const target = challan.items.find((i) => i.id === inspectDto.itemId);
+              return target ? resolveEffectiveRequestIdForItem(target) : null;
+            })
             .filter((rid): rid is string => Boolean(rid)),
         ),
       );
@@ -3473,7 +3425,6 @@ export class DeliveryChallanService {
     const itemRepo = manager.getRepository(DeliveryChallanItem);
     const movementRepo = manager.getRepository(DcMovement);
     const qcLogRepo = manager.getRepository(DcQcInspection);
-    const reworkRepo = manager.getRepository(DcReworkItem);
 
     let mutatedAnyItem = false;
 
@@ -3501,8 +3452,9 @@ export class DeliveryChallanService {
         );
       }
 
-      const linkedReq = challanItem.requestId
-        ? requestByRequestId.get(challanItem.requestId) ?? null
+      const effectiveItemReqId = resolveEffectiveRequestIdForItem(challanItem);
+      const linkedReq = effectiveItemReqId
+        ? requestByRequestId.get(effectiveItemReqId) ?? null
         : null;
 
       // In V2 BOTH mode, RM manual QC is record-only:
@@ -3519,12 +3471,12 @@ export class DeliveryChallanService {
 
       mutatedAnyItem = true;
 
-      // 1. Decrement pending QC and increment passed/rejected counters
-      challanItem.qcPendingQty = Number(challanItem.qcPendingQty) - (passedQty + rejectedQty);
-      challanItem.qcPassedQty = Number(challanItem.qcPassedQty || 0) + passedQty;
-      challanItem.qcRejectedQty = Number(challanItem.qcRejectedQty || 0) + rejectedQty;
+      // 1. Decrement pending QC and increment passed/rejected counters (rounded to avoid float drift)
+      challanItem.qcPendingQty = roundDcQty(Math.max(0, Number(challanItem.qcPendingQty) - (passedQty + rejectedQty)));
+      challanItem.qcPassedQty = roundDcQty(Number(challanItem.qcPassedQty || 0) + passedQty);
+      challanItem.qcRejectedQty = roundDcQty(Number(challanItem.qcRejectedQty || 0) + rejectedQty);
       // Keep legacy quantityReturned aligned with total accounted returned goods
-      challanItem.quantityReturned = Number(challanItem.qcPassedQty) + Number(challanItem.qcRejectedQty);
+      challanItem.quantityReturned = roundDcQty(Number(challanItem.qcPassedQty) + Number(challanItem.qcRejectedQty));
 
       // 2. Type 1 vs Type 2 Logic on Pass
       if (
@@ -3625,13 +3577,18 @@ export class DeliveryChallanService {
             ) ?? null;
         }
 
-        const effectiveRequestId = challanItem.requestId ?? priorRework?.requestId ?? null;
+        const effectiveRequestId = challanItem.requestId ?? priorRework?.requestId ?? effectiveItemReqId ?? null;
         const effectiveParentReworkRef = options?.parentReworkRef ?? priorRework?.reworkRef ?? null;
         const shouldGenerateReworkRef =
           linkedReq?.qcMode === VendorDcQcMode.RM ||
           (!linkedReq?.qcMode && linkedReq?.verificationMode === VendorDcVerificationMode.SINGLE) ||
           (source === 'integration' && Boolean(linkedReq?.qcMode)) ||
           Boolean(priorRework?.reworkRef);
+
+        const initialReworkStatus =
+          options?.action === 'CLOSE_NO_REWORK'
+            ? ReworkItemStatus.CLOSED_NO_REWORK
+            : ReworkItemStatus.PENDING_ACK;
 
         const reworkItem = reworkRepo.create({
           sourceDcId: challan.id,
@@ -3657,9 +3614,11 @@ export class DeliveryChallanService {
           uom: challanItem.product?.uom || 'PCS',
           originalVendorId: challan.vendorId,
           originalVendorName: challan.vendor?.name || 'Original Vendor',
+          suggestedVendorId: options?.suggestedVendorId ?? null,
+          suggestedVendorName: options?.suggestedVendorName ?? null,
           rejectedQty,
           qcRemarks: inspectDto.qcRemarks || null,
-          reworkStatus: ReworkItemStatus.PENDING_ACK,
+          reworkStatus: initialReworkStatus,
         });
         await manager.save(reworkItem);
       }

@@ -50,8 +50,12 @@ export function CreateReworkDcModal({ isOpen, onClose, reworkItem, onSuccess }: 
   // Prefill and synchronize form state whenever modal opens or reworkItem changes
   useEffect(() => {
     if (isOpen && reworkItem) {
-      setUseOriginalVendor(true);
-      setSelectedVendorId('');
+      const hasDifferentSuggested = Boolean(
+        reworkItem.suggestedVendorId &&
+          reworkItem.suggestedVendorId !== reworkItem.originalVendorId,
+      );
+      setUseOriginalVendor(!hasDifferentSuggested);
+      setSelectedVendorId(hasDifferentSuggested ? (reworkItem.suggestedVendorId || '') : '');
       setDispatchedDc(null);
 
       const d = new Date();

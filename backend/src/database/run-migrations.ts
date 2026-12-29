@@ -21,6 +21,7 @@ import { AddVendorDcQcVerdicts1795400000000 } from './migrations/1795400000000-A
 import { AddVendorDcV2Columns1795500000000 } from './migrations/1795500000000-AddVendorDcV2Columns.js';
 import { AddReworkCycleCounters1795600000000 } from './migrations/1795600000000-AddReworkCycleCounters.js';
 import { ReplaceDciRequestIdUniqueIndex1795700000000 } from './migrations/1795700000000-ReplaceDciRequestIdUniqueIndex.js';
+import { AddReworkSuggestedVendorColumns1795800000000 } from './migrations/1795800000000-AddReworkSuggestedVendorColumns.js';
 
 try {
   dns.setServers(['8.8.8.8', '1.1.1.1']);
@@ -128,6 +129,11 @@ export const CRITICAL_MIGRATIONS = [
     name: 'ReplaceDciRequestIdUniqueIndex1795700000000',
     timestamp: 1795700000000,
     MigrationClass: ReplaceDciRequestIdUniqueIndex1795700000000,
+  },
+  {
+    name: 'AddReworkSuggestedVendorColumns1795800000000',
+    timestamp: 1795800000000,
+    MigrationClass: AddReworkSuggestedVendorColumns1795800000000,
   },
 ];
 
