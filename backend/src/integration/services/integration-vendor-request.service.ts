@@ -233,6 +233,13 @@ export class IntegrationVendorRequestService {
       return this.toResponse(existing);
     }
 
+    if (dto.qcMode === VendorDcQcMode.BOTH) {
+      throw new BadRequestException({
+        code: 'INVALID_QC_MODE',
+        message: 'qcMode BOTH is not supported for new vendor DC requests; use PRODUCTION or RM',
+      });
+    }
+
     const vendor = await this.vendorRepo.findOne({
       where: { id: dto.vendorId },
     });

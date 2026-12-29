@@ -2136,34 +2136,40 @@ export class DeliveryChallanService {
     }
 
     const challans = await qb.getMany();
-    if (this.isVendorDcV2Enabled()) {
-      const requestIds = Array.from(
-        new Set(
-          challans
-            .flatMap((c) => c.items || [])
-            .map((it) => it.requestId)
-            .filter((rid): rid is string => Boolean(rid)),
-        ),
-      );
-      if (requestIds.length > 0) {
-        const reqRows = await this.dataSource.getRepository(VendorDcRequest).find({
-          where: { requestId: In(requestIds) },
-        });
-        const reqMap = new Map(reqRows.map((r) => [r.requestId, r]));
-        for (const c of challans) {
-          for (const it of c.items || []) {
-            if (it.requestId) {
-              const linked = reqMap.get(it.requestId);
-              if (linked) {
-                (it as any).qcMode = linked.qcMode ?? null;
-                (it as any).verificationMode = linked.verificationMode;
-              }
-            }
+    await this.attachRequestQcModes(challans);
+    return challans;
+  }
+
+  private async attachRequestQcModes(challans: DeliveryChallan[]): Promise<void> {
+    if (!this.isVendorDcV2Enabled() || challans.length === 0) {
+      return;
+    }
+    const requestIds = Array.from(
+      new Set(
+        challans
+          .flatMap((c) => c.items || [])
+          .map((it) => it.requestId)
+          .filter((rid): rid is string => Boolean(rid)),
+      ),
+    );
+    if (requestIds.length === 0) {
+      return;
+    }
+    const reqRows = await this.dataSource.getRepository(VendorDcRequest).find({
+      where: { requestId: In(requestIds) },
+    });
+    const reqMap = new Map(reqRows.map((r) => [r.requestId, r]));
+    for (const c of challans) {
+      for (const it of c.items || []) {
+        if (it.requestId) {
+          const linked = reqMap.get(it.requestId);
+          if (linked) {
+            (it as any).qcMode = linked.qcMode ?? null;
+            (it as any).verificationMode = linked.verificationMode;
           }
         }
       }
     }
-    return challans;
   }
 
   isOverdue(challan: DeliveryChallan): boolean {
@@ -2188,6 +2194,7 @@ export class DeliveryChallanService {
     if (!challan) {
       throw new NotFoundException(`Delivery Challan with ID ${id} not found`);
     }
+    await this.attachRequestQcModes([challan]);
     return challan;
   }
 
