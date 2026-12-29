@@ -92,6 +92,17 @@ function todayLocalIso(): string {
   return `${y}-${m}-${d}`;
 }
 
+function normMatch(s?: string | null): string {
+  return String(s ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+}
+
+function getReqScKey(req: VendorDcRequestItem): string {
+  return req.rmScId ? `ID:${req.rmScId}` : `NUM:${normMatch(req.scNumber)}`;
+}
+
 function getPendingQty(req: VendorDcRequestItem): number {
   if (typeof req.pendingQty === 'number') return req.pendingQty;
   return req.status === 'PENDING' ? Number(req.quantity) : 0;
@@ -110,6 +121,7 @@ export function VendorDcInfoWorkspace() {
   const [selectedVendorId, setSelectedVendorId] = useState('');
   const [scByRequestId, setScByRequestId] = useState<Record<string, string>>({});
   const [qtyByRequestId, setQtyByRequestId] = useState<Record<string, string>>({});
+  const [descByRequestId, setDescByRequestId] = useState<Record<string, string>>({});
   const [dispatchDate, setDispatchDate] = useState(todayLocalIso());
   const [expectedReturnDate, setExpectedReturnDate] = useState('');
   const [notes, setNotes] = useState('');
@@ -243,6 +255,18 @@ export function VendorDcInfoWorkspace() {
   );
   const selectedGroupVendorId = selectedRequests[0]?.vendorId ?? null;
 
+  const doesConflictWithSelected = (candidate: VendorDcRequestItem): boolean => {
+    const candSc = getReqScKey(candidate);
+    const candProd = normMatch(candidate.productName);
+    const candOp = normMatch(candidate.operationName);
+    return selectedRequests.some(
+      (sel) =>
+        getReqScKey(sel) === candSc &&
+        normMatch(sel.productName) === candProd &&
+        normMatch(sel.operationName) === candOp,
+    );
+  };
+
   const toggleSelect = (req: VendorDcRequestItem) => {
     const pending = getPendingQty(req);
     if (req.status === 'CANCELLED' || pending <= 0.0001) return;
@@ -252,6 +276,10 @@ export function VendorDcInfoWorkspace() {
       }
       if (selectedGroupVendorId && req.vendorId !== selectedGroupVendorId) {
         toast.error('Select requests from the same vendor to raise one DC.');
+        return prev;
+      }
+      if (doesConflictWithSelected(req)) {
+        toast.error('Same SC, product & operation already selected; raise on a separate DC after inward.');
         return prev;
       }
       return [...prev, req.requestId];
@@ -287,14 +315,17 @@ export function VendorDcInfoWorkspace() {
     if (reqs.length === 0) return;
     const initSc: Record<string, string> = {};
     const initQty: Record<string, string> = {};
+    const initDesc: Record<string, string> = {};
     for (const r of reqs) {
       initSc[r.requestId] = r.rmScId ?? '';
       initQty[r.requestId] = String(getPendingQty(r));
+      initDesc[r.requestId] = r.operationName ?? '';
     }
     setActiveReqs(reqs);
     setSelectedVendorId(reqs[0].vendorId);
     setScByRequestId(initSc);
     setQtyByRequestId(initQty);
+    setDescByRequestId(initDesc);
     setDispatchDate(todayLocalIso());
     setExpectedReturnDate('');
     setNotes(reqs.length === 1 ? (reqs[0].notes ?? '') : '');
@@ -325,6 +356,7 @@ export function VendorDcInfoWorkspace() {
       scId: string;
       partName: string;
       processName: string;
+      description?: string;
       quantityDispatched: number;
     }> = [];
 
@@ -352,6 +384,7 @@ export function VendorDcInfoWorkspace() {
         scId: scIdToUse,
         partName: req.productName,
         processName: req.operationName,
+        description: (descByRequestId[req.requestId] ?? '').trim() || undefined,
         quantityDispatched: qtyNum,
       });
     }
@@ -533,13 +566,20 @@ export function VendorDcInfoWorkspace() {
                   Boolean(selectedGroupVendorId) &&
                   req.vendorId !== selectedGroupVendorId &&
                   !isChecked;
+                const sameScProductConflict =
+                  !isChecked && !differentVendor && doesConflictWithSelected(req);
+                const disableCheckbox = differentVendor || sameScProductConflict;
                 const dcLines = req.dcLines ?? [];
 
                 return (
                   <tr
                     key={req.id}
                     className={`hover:bg-slate-50 dark:hover:bg-[#14182a]/60 ${
-                      isChecked ? 'bg-indigo-50/60 dark:bg-indigo-950/20' : ''
+                      isChecked
+                        ? 'bg-indigo-50/60 dark:bg-indigo-950/20'
+                        : sameScProductConflict
+                          ? 'bg-amber-50/40 dark:bg-amber-950/10 opacity-75'
+                          : ''
                     }`}
                   >
                     <td className="px-3 py-2.5 text-center">
@@ -547,12 +587,14 @@ export function VendorDcInfoWorkspace() {
                         <input
                           type="checkbox"
                           checked={isChecked}
-                          disabled={differentVendor}
+                          disabled={disableCheckbox}
                           onChange={() => toggleSelect(req)}
                           title={
                             differentVendor
                               ? 'Must be the same vendor to combine into one DC'
-                              : 'Select to include in one DC'
+                              : sameScProductConflict
+                                ? 'Same SC, product & operation already selected; raise on a separate DC after inward.'
+                                : 'Select to include in one DC'
                           }
                           className="cursor-pointer disabled:cursor-not-allowed"
                         />
@@ -573,7 +615,14 @@ export function VendorDcInfoWorkspace() {
                         </span>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200">{req.productName}</td>
+                    <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200">
+                      <div>{req.productName}</div>
+                      {sameScProductConflict && (
+                        <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-400 mt-0.5">
+                          Same SC, product &amp; operation already selected; raise on a separate DC after inward.
+                        </div>
+                      )}
+                    </td>
                     <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">{req.operationName}</td>
                     <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200">{req.vendorName}</td>
                     <td className="px-3 py-2.5 text-right font-semibold text-slate-900 dark:text-white tabular-nums">
@@ -811,6 +860,23 @@ export function VendorDcInfoWorkspace() {
                             className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-[#2a3352] bg-white dark:bg-[#0b0e1a] text-slate-900 dark:text-slate-100 text-xs font-mono"
                           />
                         </div>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Line Description (printed on DC, editable)
+                        </label>
+                        <input
+                          type="text"
+                          value={descByRequestId[req.requestId] ?? ''}
+                          onChange={(e) =>
+                            setDescByRequestId((prev) => ({
+                              ...prev,
+                              [req.requestId]: e.target.value,
+                            }))
+                          }
+                          placeholder={req.operationName}
+                          className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-[#2a3352] bg-white dark:bg-[#0b0e1a] text-slate-900 dark:text-slate-100 text-xs"
+                        />
                       </div>
                     </div>
                   );

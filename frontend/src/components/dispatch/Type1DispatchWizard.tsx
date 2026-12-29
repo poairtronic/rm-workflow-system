@@ -109,7 +109,7 @@ function resolveRmMatchForRequest(req: PendingVendorDcRequest, sc: any): RmMatch
 }
 
 function isBlankManualBlock(block: any): boolean {
-  if (block?.scId?.trim?.() || block?.processName?.trim?.() || block?.processId?.trim?.()) {
+  if (block?.scId?.trim?.()) {
     return false;
   }
   const items = block?.items || [];
@@ -375,9 +375,15 @@ export function Type1DispatchWizard() {
     excludeRequestId?: string,
   ): boolean => {
     const candInfo = getEffectiveRequestInfo(candidateReq, candidateSel);
+    const candOp = normIgnoreCaseSpaces(candidateReq.operationName);
+    const candReqProd = normIgnoreCaseSpaces(candidateReq.productName);
     return selectedEntries.some((entry) => {
       if (excludeRequestId && entry.req.requestId === excludeRequestId) return false;
       if (candInfo.lockScKey !== entry.info.lockScKey) return false;
+      // Allow same SC + product at DIFFERENT operations on one DC (e.g. JIG FEET turning/milling/CG)
+      if (candOp !== normIgnoreCaseSpaces(entry.req.operationName)) return false;
+      // Allow HM + LM set pair (different product names) on one DC even when sharing mapped_product_id
+      if (candReqProd !== normIgnoreCaseSpaces(entry.req.productName)) return false;
       if (candInfo.resolvedProductId && entry.info.resolvedProductId) {
         return candInfo.resolvedProductId === entry.info.resolvedProductId;
       }
@@ -467,7 +473,7 @@ export function Type1DispatchWizard() {
           selectedScId: req.rmScId || '',
           pickedRmChoice: '',
           batchNumber: '',
-          description: '',
+          description: req.operationName || '',
         },
       };
     });
@@ -667,7 +673,7 @@ export function Type1DispatchWizard() {
     e.preventDefault();
     if (!canSubmit) {
       if (hasSelectedDuplicate) {
-        toast.error('Same SC & product already selected; raise on a separate DC after inward.');
+        toast.error('Same SC, product & operation already selected; raise on a separate DC after inward.');
       } else if (!allSelectedValid) {
         toast.error('Please select the required SC / RM item for each ticked Production request.');
       } else if (!touchedManualBlocksValid) {
@@ -746,10 +752,12 @@ export function Type1DispatchWizard() {
                       value={field.value}
                       onChange={(val) => {
                         field.onChange(val);
-                        // If vendor has only one SLA process, auto-select it for convenience
+                        // If vendor has only one SLA process, auto-select it for convenience (manual flow only)
                         const vendorSlas = slaList?.filter((s: any) => s.vendorId === val) || [];
                         if (vendorSlas.length === 1) {
-                          setValue('scBlocks.0.processId', vendorSlas[0].processId, { shouldValidate: true });
+                          if (selectedCount === 0) {
+                            setValue('scBlocks.0.processId', vendorSlas[0].processId, { shouldValidate: true });
+                          }
                           if (vendorSlas[0].slaDays) {
                             const date = new Date();
                             date.setDate(date.getDate() + Number(vendorSlas[0].slaDays));
@@ -897,7 +905,7 @@ export function Type1DispatchWizard() {
                           {conflicts && (
                             <p className="mt-1 text-[11px] font-semibold text-amber-700 flex items-center gap-1">
                               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                              Same SC &amp; product already selected; raise on a separate DC after inward.
+                              Same SC, product &amp; operation already selected; raise on a separate DC after inward.
                             </p>
                           )}
                         </div>

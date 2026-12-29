@@ -74,6 +74,7 @@ export interface ProductLockItemInput {
   mercItemId?: string | null;
   poPartLabel?: string | null;
   isExtraItem?: boolean;
+  allowSameDcCombine?: boolean;
   requestedQty: number;
 }
 
@@ -620,10 +621,12 @@ export class DeliveryChallanService {
             partName = sc.productName;
           }
 
-          // Load matching pending/part-raised Production requests once (when flags enabled)
+          // Load matching pending/part-raised Production requests once (when flags enabled),
+          // excluding any requestId already explicitly ticked on this same DC.
+          const explicitRequestIds = new Set(requestItems.map((i) => i.requestId!));
           let candidateReqs: VendorDcRequest[] = [];
           if (vendorReqEnabled && v2Enabled && targetScId && sc) {
-            candidateReqs = await queryRunner.manager
+            const rawCandidates = await queryRunner.manager
               .getRepository(VendorDcRequest)
               .createQueryBuilder('r')
               .leftJoinAndSelect('r.vendor', 'vendor')
@@ -637,6 +640,9 @@ export class DeliveryChallanService {
               )
               .orderBy('r.created_at', 'ASC')
               .getMany();
+            candidateReqs = rawCandidates.filter(
+              (r) => !explicitRequestIds.has(r.requestId),
+            );
 
             if (candidateReqs.length > 0) {
               await loadExistingLinkedQty(candidateReqs.map((r) => r.requestId));
@@ -915,6 +921,7 @@ export class DeliveryChallanService {
           productId: lockProductId,
           partName,
           partNumber,
+          allowSameDcCombine: Boolean(itemDto.requestId),
           requestedQty: Number(itemDto.quantityDispatched ?? 0),
         });
       }
@@ -1868,16 +1875,27 @@ export class DeliveryChallanService {
       }
 
       if (seenRequestKeys.has(lockKey)) {
-        conflicts.push({
-          dcType: String(type),
-          scNumber,
-          poNumber,
-          productLabel,
-          requestedQty: it.requestedQty,
-          availableQty: 0,
-          pendingQty: 0,
-          blockingDcs: [],
-        });
+        const existingPrepared = preparedItems.find((p) => p.lockKey === lockKey);
+        if (
+          existingPrepared &&
+          existingPrepared.rawItem.allowSameDcCombine &&
+          it.allowSameDcCombine
+        ) {
+          existingPrepared.rawItem.requestedQty = roundDcQty(
+            existingPrepared.rawItem.requestedQty + it.requestedQty,
+          );
+        } else {
+          conflicts.push({
+            dcType: String(type),
+            scNumber,
+            poNumber,
+            productLabel,
+            requestedQty: it.requestedQty,
+            availableQty: 0,
+            pendingQty: 0,
+            blockingDcs: [],
+          });
+        }
       } else {
         seenRequestKeys.add(lockKey);
         preparedItems.push({
@@ -1934,9 +1952,26 @@ export class DeliveryChallanService {
     }
 
     if (conflicts.length > 0) {
+      const summary = conflicts
+        .map((c) => {
+          const ref = c.scNumber
+            ? `SC ${c.scNumber}`
+            : c.poNumber
+              ? `PO ${c.poNumber}`
+              : 'N/A';
+          if (c.blockingDcs && c.blockingDcs.length > 0) {
+            const dcs = c.blockingDcs.map((b) => b.dcNumber).join(', ');
+            return `${ref} — ${c.productLabel}: not yet inwarded (Blocking DC: ${dcs})`;
+          }
+          if (c.pendingQty <= 0.0001 && c.availableQty <= 0.0001) {
+            return `${ref} — ${c.productLabel}: duplicate line in same DC`;
+          }
+          return `${ref} — ${c.productLabel}: not yet inwarded (Pending: ${c.pendingQty}, Available: ${c.availableQty})`;
+        })
+        .join('; ');
       throw new ConflictException({
         code: 'DC_PRODUCT_LOCKED',
-        message: 'Product not yet inwarded',
+        message: summary,
         conflicts,
       });
     }
