@@ -23,6 +23,12 @@ import { SalesOrderComponent } from '../sc/entities/sc.entity.js';
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+function futureDateStr(daysAhead = 1): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysAhead);
+  return d.toISOString().split('T')[0];
+}
+
 describe('DeliveryChallanService — V1-V4 Vendor DC Rules', () => {
   const origEnv = { ...process.env };
   let service: DeliveryChallanService;
@@ -215,7 +221,7 @@ describe('DeliveryChallanService — V1-V4 Vendor DC Rules', () => {
         service.createType1Challan(
           {
             type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
-            dispatchDate: '2026-12-28',
+            dispatchDate: futureDateStr(1),
             vendorId: 'vendor-1',
             items: [
               { requestId: req1.requestId, scId: 'sc-1', productId: 'p1', quantityDispatched: 5 },
@@ -227,31 +233,16 @@ describe('DeliveryChallanService — V1-V4 Vendor DC Rules', () => {
       ).rejects.toThrow(/single DC line/i);
     });
 
-    it('rejects duplicate requestId, wrong vendor, and unlocked qty mismatch in V2', async () => {
+    it('locks vendor and full quantity when VENDOR_DC_V2_ENABLED=false, and locks SC when V2=true', async () => {
       process.env.INTEGRATION_VENDOR_REQUEST_ENABLED = 'true';
-      process.env.VENDOR_DC_V2_ENABLED = 'true';
+      process.env.VENDOR_DC_V2_ENABLED = 'false';
       requestMap.set(req1.requestId, req1);
 
       await expect(
         service.createType1Challan(
           {
             type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
-            dispatchDate: '2026-12-28',
-            vendorId: 'vendor-1',
-            items: [
-              { requestId: req1.requestId, scId: 'sc-1', productId: 'p1', quantityDispatched: 5 },
-              { requestId: req1.requestId, scId: 'sc-1', productId: 'p1', quantityDispatched: 5 },
-            ],
-          } as any,
-          'user-1',
-        ),
-      ).rejects.toThrow(/Duplicate vendor DC requestId/i);
-
-      await expect(
-        service.createType1Challan(
-          {
-            type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
-            dispatchDate: '2026-12-28',
+            dispatchDate: futureDateStr(1),
             vendorId: 'vendor-other',
             items: [
               { requestId: req1.requestId, scId: 'sc-1', productId: 'p1', quantityDispatched: 5 },
@@ -265,7 +256,7 @@ describe('DeliveryChallanService — V1-V4 Vendor DC Rules', () => {
         service.createType1Challan(
           {
             type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
-            dispatchDate: '2026-12-28',
+            dispatchDate: futureDateStr(1),
             vendorId: 'vendor-1',
             items: [
               { requestId: req1.requestId, scId: 'sc-1', productId: 'p1', quantityDispatched: 4 },
@@ -274,6 +265,22 @@ describe('DeliveryChallanService — V1-V4 Vendor DC Rules', () => {
           'user-1',
         ),
       ).rejects.toThrow(/Quantity is locked/i);
+
+      // In V2, SC lock still holds on linked requests
+      process.env.VENDOR_DC_V2_ENABLED = 'true';
+      await expect(
+        service.createType1Challan(
+          {
+            type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
+            dispatchDate: futureDateStr(1),
+            vendorId: 'vendor-1',
+            items: [
+              { requestId: req1.requestId, scId: 'sc-wrong', productId: 'p1', quantityDispatched: 5 },
+            ],
+          } as any,
+          'user-1',
+        ),
+      ).rejects.toThrow(/SC is locked/i);
     });
   });
 

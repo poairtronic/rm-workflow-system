@@ -383,9 +383,12 @@ describe('D1 Integration: vendors & dcs endpoints', () => {
         items: [
           {
             lineId: 'line-1',
+            dcItemId: 'line-1',
+            requestId: null,
             scId: 'sc-1',
             scNumber: 'SC-001',
             productName: 'Shaft A',
+            setHalf: null,
             qtySent: 10.5,
             qtyReceived: 6,
             actualReceivedQty: 8.25,
@@ -394,9 +397,12 @@ describe('D1 Integration: vendors & dcs endpoints', () => {
           },
           {
             lineId: 'line-2',
+            dcItemId: 'line-2',
+            requestId: null,
             scId: 'sc-header',
             scNumber: 'SC-FROM-PARTNO',
             productName: 'Product From Relation',
+            setHalf: null,
             qtySent: 4,
             qtyReceived: 0,
             actualReceivedQty: 0,
@@ -417,9 +423,12 @@ describe('D1 Integration: vendors & dcs endpoints', () => {
         items: [
           {
             lineId: 'line-3',
+            dcItemId: 'line-3',
+            requestId: null,
             scId: 'sc-header-2',
             scNumber: 'SC-HDR-02',
             productName: null,
+            setHalf: null,
             qtySent: 12,
             qtyReceived: 0,
             actualReceivedQty: 5,
@@ -481,14 +490,17 @@ describe('D1 Integration: vendors & dcs endpoints', () => {
     ]);
     expect(Object.keys(dcBody.items[0].items[0]).sort()).toEqual([
       'actualReceivedQty',
+      'dcItemId',
       'lineId',
       'productName',
       'qcPassedQty',
       'qcRejectedQty',
       'qtyReceived',
       'qtySent',
+      'requestId',
       'scId',
       'scNumber',
+      'setHalf',
     ]);
   });
 

@@ -195,6 +195,11 @@ describe('IntegrationVendorRequestService — V0 to V4 rules', () => {
           if (entity === DeliveryChallanItem) return storedDcItem;
           return null;
         }),
+        find: vi.fn(async (entity) => {
+          if (entity === DeliveryChallanItem) return storedDcItem ? [storedDcItem] : [];
+          if (entity === DcReworkItem) return storedReworks;
+          return [];
+        }),
       },
     };
 
@@ -243,7 +248,7 @@ describe('IntegrationVendorRequestService — V0 to V4 rules', () => {
   });
 
   describe('createOrGetIdempotent (POST /api/integration/vendor-dc-requests)', () => {
-    it('stores qcMode when VENDOR_DC_V2_ENABLED=true', async () => {
+    it('stores qcMode PRODUCTION when VENDOR_DC_V2_ENABLED=true and rejects BOTH', async () => {
       process.env.VENDOR_DC_V2_ENABLED = 'true';
       storedRequest = null;
 
@@ -257,13 +262,31 @@ describe('IntegrationVendorRequestService — V0 to V4 rules', () => {
         operationName: 'CNC Turning',
         quantity: 5,
         verificationMode: VendorDcVerificationMode.DUAL,
-        qcMode: VendorDcQcMode.BOTH,
+        qcMode: VendorDcQcMode.PRODUCTION,
       });
 
       expect(requestRepo.create).toHaveBeenCalledWith(
-        expect.objectContaining({ qcMode: VendorDcQcMode.BOTH }),
+        expect.objectContaining({ qcMode: VendorDcQcMode.PRODUCTION }),
       );
-      expect(res.qcMode).toBe(VendorDcQcMode.BOTH);
+      expect(res.qcMode).toBe(VendorDcQcMode.PRODUCTION);
+
+      storedRequest = null;
+      await expect(
+        service.createOrGetIdempotent({
+          requestId: '22222222-2222-4222-8222-222222222229',
+          vendorId: 'vendor-1',
+          rmScId: 'sc-1',
+          scNumber: 'SC-101',
+          poNumber: 'PO-101',
+          productName: 'Shaft A',
+          operationName: 'CNC Turning',
+          quantity: 5,
+          verificationMode: VendorDcVerificationMode.DUAL,
+          qcMode: VendorDcQcMode.BOTH,
+        }),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'INVALID_QC_MODE' }),
+      });
     });
 
     it('derives qcMode=RM from SINGLE and keeps DUAL legacy when qcMode is omitted under V2', async () => {
@@ -392,6 +415,9 @@ describe('IntegrationVendorRequestService — V0 to V4 rules', () => {
           source: 'integration',
           reworkRef: verdictDto.reworkRef,
           parentReworkRef: verdictDto.parentReworkRef,
+          action: null,
+          suggestedVendorId: null,
+          suggestedVendorName: null,
         },
       );
       expect(verdictRepo.create).toHaveBeenCalledWith(
