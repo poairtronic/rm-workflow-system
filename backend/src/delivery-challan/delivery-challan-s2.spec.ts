@@ -196,6 +196,112 @@ describe('S2: Sets (odd HM/LM prompt, equal even split, setHalf), auto-link & mu
   });
 
   describe('Set splitting rules', () => {
+    beforeEach(() => {
+      // Seed matching HM/LM pending Production requests so set splitting applies
+      candidateRequests = [
+        {
+          id: 'r-hm',
+          requestId: 'req-set-hm',
+          status: VendorDcRequestStatus.PENDING,
+          vendorId: 'vendor-actual',
+          rmScId: 'sc-1',
+          scNumber: 'SC-101',
+          productName: '5/8 Body HM',
+          operationName: 'CNC Turning',
+          quantity: 10,
+        } as any,
+        {
+          id: 'r-lm',
+          requestId: 'req-set-lm',
+          status: VendorDcRequestStatus.PENDING,
+          vendorId: 'vendor-actual',
+          rmScId: 'sc-1',
+          scNumber: 'SC-101',
+          productName: '5/8 Body LM',
+          operationName: 'CNC Turning',
+          quantity: 10,
+        } as any,
+      ];
+    });
+
+    it.each([1, 3, 5])('without matching HM/LM pending request, odd set qty %i creates a plain single line with no prompt', async (qty) => {
+      candidateRequests = [];
+      await service.createType1Challan(
+        {
+          type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
+          dispatchDate: tomorrowIso(),
+          vendorId: 'vendor-actual',
+          items: [{ scId: 'sc-1', rmItemId: 'rm-set-1', quantityDispatched: qty }],
+        } as any,
+        'user-1',
+      );
+      expect(savedItems).toHaveLength(1);
+      expect(savedItems[0].partName).toBe('5/8 Body');
+      expect(savedItems[0].quantityDispatched).toBe(qty);
+      expect(savedItems[0].requestId).toBeNull();
+    });
+
+    it('without matching HM/LM pending request, fractional set qty passes through as a plain single line', async () => {
+      candidateRequests = [];
+      await service.createType1Challan(
+        {
+          type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
+          dispatchDate: tomorrowIso(),
+          vendorId: 'vendor-actual',
+          items: [{ scId: 'sc-1', rmItemId: 'rm-set-1', quantityDispatched: 2.5 }],
+        } as any,
+        'user-1',
+      );
+      expect(savedItems).toHaveLength(1);
+      expect(savedItems[0].partName).toBe('5/8 Body');
+      expect(savedItems[0].quantityDispatched).toBe(2.5);
+    });
+
+    it('when VENDOR_DC_V2_ENABLED is false, odd set qty 3 creates a plain single line even if HM/LM requests exist', async () => {
+      process.env.VENDOR_DC_V2_ENABLED = 'false';
+      await service.createType1Challan(
+        {
+          type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
+          dispatchDate: tomorrowIso(),
+          vendorId: 'vendor-actual',
+          items: [{ scId: 'sc-1', rmItemId: 'rm-set-1', quantityDispatched: 3 }],
+        } as any,
+        'user-1',
+      );
+      expect(savedItems).toHaveLength(1);
+      expect(savedItems[0].partName).toBe('5/8 Body');
+      expect(savedItems[0].quantityDispatched).toBe(3);
+    });
+
+    it('when pending Production request has NO HM/LM tag, does not split and links as a single line', async () => {
+      candidateRequests = [
+        {
+          id: 'r-plain',
+          requestId: 'req-set-plain',
+          status: VendorDcRequestStatus.PENDING,
+          vendorId: 'vendor-actual',
+          rmScId: 'sc-1',
+          scNumber: 'SC-101',
+          productName: '5/8 Body',
+          operationName: 'CNC Turning',
+          quantity: 10,
+        } as any,
+      ];
+      await service.createType1Challan(
+        {
+          type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
+          dispatchDate: tomorrowIso(),
+          vendorId: 'vendor-actual',
+          items: [{ scId: 'sc-1', rmItemId: 'rm-set-1', quantityDispatched: 3 }],
+        } as any,
+        'user-1',
+      );
+      expect(savedItems).toHaveLength(1);
+      expect(savedItems[0].partName).toBe('5/8 Body');
+      expect(savedItems[0].quantityDispatched).toBe(3);
+      expect(savedItems[0].requestId).toBe('req-set-plain');
+    });
+
     it.each([1, 3, 5])('odd set qty %i without hmQty/lmQty throws 400 SET_ODD_QTY_CHOICE_REQUIRED', async (qty) => {
       await expect(
         service.createType1Challan(

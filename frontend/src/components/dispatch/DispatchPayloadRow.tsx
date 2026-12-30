@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, unwrapList, deliveryChallanApi } from '../../services/api';
 import { masterDataService } from '../../services/masterDataService';
 import { SearchSelect, type SearchSelectOption } from '../ui/SearchSelect';
-import { extractGradeTag } from '../../utils/vendorDcQcMode';
+import { baseProductMatch, extractGradeTag } from '../../utils/vendorDcQcMode';
 
 export function DispatchPayloadRow({
   blockIndex,
@@ -204,21 +204,72 @@ export function DispatchPayloadRow({
     return scRmItems.find((it: any) => it.id === scItemId) || null;
   }, [scItemId, scRmItems]);
 
+  const selectedSetLabel = useMemo(() => {
+    if (!selectedRmItem) return '';
+    return String(selectedRmItem.partName || selectedRmItem.part_name || selectedRmItem.material || '').trim();
+  }, [selectedRmItem]);
+
   const isRealSetItem = useMemo(() => {
     if (!isType1 || !selectedRmItem) return false;
     const isSetFlag = Boolean(selectedRmItem.isSet ?? selectedRmItem.is_set);
-    const label = selectedRmItem.partName || selectedRmItem.part_name || selectedRmItem.material || '';
-    return isSetFlag && !extractGradeTag(label);
-  }, [isType1, selectedRmItem]);
+    return isSetFlag && !extractGradeTag(selectedSetLabel);
+  }, [isType1, selectedRmItem, selectedSetLabel]);
+
+  const { data: vrFlagStatus } = useQuery<{ enabled: boolean; vendorDcV2Enabled?: boolean }>({
+    queryKey: ['vendor-dc-requests-status'],
+    queryFn: () =>
+      api.get<{ enabled: boolean; vendorDcV2Enabled?: boolean }>(
+        '/api/vendor-dc-requests/status',
+        'json',
+        true,
+      ),
+    enabled: Boolean(isType1),
+    staleTime: 30000,
+    retry: false,
+  });
+  const vendorRequestsV2Enabled =
+    vrFlagStatus?.enabled === true && vrFlagStatus?.vendorDcV2Enabled === true;
+
+  const { data: allVendorRequests = [] } = useQuery<any[]>({
+    queryKey: ['vendor-dc-requests', 'ALL'],
+    queryFn: async () =>
+      unwrapList(await api.get<any[]>('/api/vendor-dc-requests?status=ALL')),
+    enabled: Boolean(isType1 && vendorRequestsV2Enabled && isRealSetItem && scId),
+    staleTime: 10000,
+    retry: false,
+  });
+
+  // Only prompt HM/LM or require equal split when there is actually a matching
+  // pending/part-raised Production request for this SC & base product using HM/LM
+  // (and no unsplit request for the same base product).
+  const requiresSetSplit = useMemo(() => {
+    if (!isRealSetItem || !vendorRequestsV2Enabled || !scId || !selectedSetLabel) return false;
+    const scNumNorm = String(selectedSc?.scNumber ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
+    const matched = (allVendorRequests || []).filter((r: any) => {
+      if (r.status !== 'PENDING' && r.status !== 'DC_RAISED') return false;
+      if (Number(r.pendingQty ?? r.quantity ?? 0) <= 0.0001) return false;
+      const scMatch =
+        r.rmScId === scId ||
+        (!r.rmScId &&
+          scNumNorm &&
+          String(r.scNumber ?? '').trim().replace(/\s+/g, ' ').toUpperCase() === scNumNorm);
+      if (!scMatch) return false;
+      return baseProductMatch(selectedSetLabel, r.productName);
+    });
+    if (matched.length === 0) return false;
+    const hasUnsplit = matched.some((r: any) => extractGradeTag(r.productName) === null);
+    const hasHmLm = matched.some((r: any) => extractGradeTag(r.productName) !== null);
+    return !hasUnsplit && hasHmLm;
+  }, [isRealSetItem, vendorRequestsV2Enabled, scId, selectedSc, selectedSetLabel, allVendorRequests]);
 
   const parsedDispatchQty = Number(dispatchQty);
   const isSetFractional =
-    isRealSetItem &&
+    requiresSetSplit &&
     Number.isFinite(parsedDispatchQty) &&
     parsedDispatchQty > 0 &&
     Math.abs(parsedDispatchQty - Math.round(parsedDispatchQty)) > 0.0001;
   const setIntQty =
-    isRealSetItem &&
+    requiresSetSplit &&
     Number.isFinite(parsedDispatchQty) &&
     parsedDispatchQty > 0 &&
     !isSetFractional
@@ -229,8 +280,8 @@ export function DispatchPayloadRow({
 
   useEffect(() => {
     if (!isType1) return;
-    setValue(`scBlocks.${blockIndex}.items.${index}.isSetItem`, isRealSetItem);
-    if (!isRealSetItem || setIntQty <= 0) {
+    setValue(`scBlocks.${blockIndex}.items.${index}.isSetItem`, requiresSetSplit);
+    if (!requiresSetSplit || setIntQty <= 0) {
       setValue(`scBlocks.${blockIndex}.items.${index}.hmQty`, undefined);
       setValue(`scBlocks.${blockIndex}.items.${index}.lmQty`, undefined);
       return;
@@ -259,7 +310,7 @@ export function DispatchPayloadRow({
       setValue(`scBlocks.${blockIndex}.items.${index}.hmQty`, undefined);
       setValue(`scBlocks.${blockIndex}.items.${index}.lmQty`, undefined);
     }
-  }, [isType1, isRealSetItem, setIntQty, hmQty, lmQty, setValue, blockIndex, index]);
+  }, [isType1, requiresSetSplit, setIntQty, hmQty, lmQty, setValue, blockIndex, index]);
 
   const currentPartName = watch(`scBlocks.${blockIndex}.items.${index}.partName`);
   const currentProductId = watch(`scBlocks.${blockIndex}.items.${index}.productId`);
@@ -617,17 +668,17 @@ export function DispatchPayloadRow({
                   Requested quantity exceeds available {lockInfo.available} units.
                 </p>
               )}
-              {isRealSetItem && isSetFractional && (
+              {requiresSetSplit && isSetFractional && (
                 <p className="mt-1 text-[11px] font-semibold text-rose-600">
                   Set quantity must be a whole number (fractions are never floored).
                 </p>
               )}
-              {isRealSetItem && setIntQty > 0 && !isSetOdd && (
+              {requiresSetSplit && setIntQty > 0 && !isSetOdd && (
                 <p className="mt-1 text-[11px] font-medium text-indigo-700">
                   Equal set split: <strong>{setIntQty / 2} HM</strong> + <strong>{setIntQty / 2} LM</strong> (prints as 1 line without HM/LM).
                 </p>
               )}
-              {isRealSetItem && isSetOdd && (
+              {requiresSetSplit && isSetOdd && (
                 <div className="mt-2 p-2 rounded-lg bg-amber-50 border border-amber-300 space-y-1.5">
                   <p className="text-[11px] font-semibold text-amber-900">
                     Odd set qty ({setIntQty}): extra 1 piece is:

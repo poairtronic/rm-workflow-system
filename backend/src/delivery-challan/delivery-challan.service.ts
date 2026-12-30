@@ -685,8 +685,9 @@ export class DeliveryChallanService {
           const hasExistingGrade = Boolean(extractGradeTag(baseName));
           const isRealSetLine = Boolean(resolvedRmItem?.isSet === true && !hasExistingGrade);
 
-          // Guard: if a pending Production request for this SC and base item has NO HM/LM,
-          // do NOT split — link it as a normal single item.
+          // Guard: only split set items when matching pending Production request(s) exist
+          // AND use HM/LM tags (and none are unsplit without HM/LM).
+          // If there is no matching pending HM/LM request, RM works 100% with just total qty.
           const baseMatchedReqs =
             isRealSetLine && candidateReqs.length > 0
               ? candidateReqs
@@ -695,6 +696,9 @@ export class DeliveryChallanService {
               : [];
           const hasUnSplitPendingReq = baseMatchedReqs.some(
             (r) => extractGradeTag(r.productName) === null,
+          );
+          const hasHmLmPendingReq = baseMatchedReqs.some(
+            (r) => extractGradeTag(r.productName) !== null,
           );
 
           // Allocates oldest matching requests first; any leftover qty becomes an unlinked row.
@@ -725,7 +729,7 @@ export class DeliveryChallanService {
             return out;
           };
 
-          if (isRealSetLine && !hasUnSplitPendingReq) {
+          if (isRealSetLine && !hasUnSplitPendingReq && hasHmLmPendingReq) {
             // Set item (rmItem.isSet === true, no unsplit guard):
             // 1. Reject fractional qty (never floor).
             // 2. Even qty splits equally (half HM, half LM).

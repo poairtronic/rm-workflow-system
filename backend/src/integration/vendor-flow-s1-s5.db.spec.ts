@@ -587,9 +587,50 @@ describe.skipIf(!SHOULD_RUN)('S1-S5 Vendor Flow End-to-End (Local Postgres ONLY)
     expect(marked.reworkStatus).toBe(ReworkItemStatus.MARKED_OKAY);
   });
 
-  it('S2 + S5: odd set prompt, setHalf, rework print collapse, op-aware FIFO auto-link + excess unlinked, multi-op DC, GET /dcs fields', async () => {
-    // Odd set qty 3 without choice -> 400
-    const { sc: scSet, rmItem: rmSet } = await seedSc({ partName: '5/8 Ring', qty: 10, isSet: true });
+  it('S2 + S5: odd set prompt (only with HM/LM request), plain set without request, setHalf, rework print collapse, op-aware FIFO auto-link + excess unlinked, multi-op DC, GET /dcs fields', async () => {
+    // Option 1: set item with NO matching pending HM/LM Production request -> plain single line, no prompt
+    const { sc: scPlainSet, rmItem: rmPlainSet } = await seedSc({ partName: '5/8 Plain Ring', qty: 10, isSet: true });
+    const plainSetDc = await dcService.createType1Challan(
+      {
+        type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
+        vendorId: vendorAId,
+        dispatchDate: tomorrowIso(),
+        expectedReturnDate: nextWeekIso(),
+        items: [{ scId: scPlainSet.id, rmItemId: rmPlainSet.id, quantityDispatched: 3 }],
+      } as any,
+      userId,
+    );
+    expect(plainSetDc.items).toHaveLength(1);
+    expect(plainSetDc.items[0].partName).toBe('5/8 Plain Ring');
+    expect(Number(plainSetDc.items[0].quantityDispatched)).toBe(3);
+    expect(plainSetDc.items[0].requestId).toBeNull();
+
+    // Odd set qty 3 WITH matching HM/LM pending Production requests and without choice -> 400
+    const { sc: scSet, po: poSet, rmItem: rmSet } = await seedSc({ partName: '5/8 Ring', qty: 10, isSet: true });
+    await intReqService.createOrGetIdempotent({
+      requestId: randomUUID(),
+      vendorId: vendorAId,
+      rmScId: scSet.id,
+      scNumber: scSet.scNumber,
+      poNumber: poSet.poNumber,
+      productName: '5/8 Ring HM',
+      operationName: 'Turning',
+      quantity: 5,
+      verificationMode: VendorDcVerificationMode.DUAL,
+      qcMode: VendorDcQcMode.PRODUCTION,
+    });
+    await intReqService.createOrGetIdempotent({
+      requestId: randomUUID(),
+      vendorId: vendorAId,
+      rmScId: scSet.id,
+      scNumber: scSet.scNumber,
+      poNumber: poSet.poNumber,
+      productName: '5/8 Ring LM',
+      operationName: 'Turning',
+      quantity: 5,
+      verificationMode: VendorDcVerificationMode.DUAL,
+      qcMode: VendorDcQcMode.PRODUCTION,
+    });
     await expect(
       dcService.createType1Challan(
         {

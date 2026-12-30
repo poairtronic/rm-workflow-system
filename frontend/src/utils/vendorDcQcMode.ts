@@ -46,6 +46,34 @@ export function stripGradeTag(value?: string | null): string {
     .trim();
 }
 
+function normMatchText(value?: string | null): string {
+  return String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+}
+
+/**
+ * Compares base product names ignoring HM/LM tags, case, and extra spaces.
+ * Mirrors backend vendor-dc-match.util.ts baseProductMatch().
+ */
+export function baseProductMatch(
+  a?: string | null,
+  b?: string | null,
+): boolean {
+  const na = normMatchText(stripGradeTag(a));
+  const nb = normMatchText(stripGradeTag(b));
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.includes(nb) || nb.includes(na)) return true;
+  const tokA = na.split(/[^A-Z0-9.]+/).filter((t) => t.length >= 2);
+  const tokB = nb.split(/[^A-Z0-9.]+/).filter((t) => t.length >= 2);
+  if (tokA.length === 0 || tokB.length === 0) return false;
+  const [shorter, longer] =
+    tokA.length <= tokB.length ? [tokA, new Set(tokB)] : [tokB, new Set(tokA)];
+  return shorter.every((t) => longer.has(t));
+}
+
 /**
  * Collapses HM/LM items AND linked+unlinked overflow splits sharing the same
  * (SC, processName, base product name) for read-only DC view / custody board display only.
