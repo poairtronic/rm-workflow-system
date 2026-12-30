@@ -331,7 +331,8 @@ describe('DeliveryChallanService - Product Lock (Phase DCL.1)', () => {
     expect(caughtError).toBeInstanceOf(ConflictException);
     const resp = caughtError.getResponse();
     expect(resp.code).toBe('DC_PRODUCT_LOCKED');
-    expect(resp.message).toBe('Product not yet inwarded');
+    expect(resp.message).toContain('not yet inwarded');
+    expect(resp.message).toContain('PDC/2627/0001');
     expect(resp.conflicts).toHaveLength(1);
     expect(resp.conflicts[0]).toMatchObject({
       dcType: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
