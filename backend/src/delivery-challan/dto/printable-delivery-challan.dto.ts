@@ -142,6 +142,18 @@ export interface PrintableGroup {
   groupTotal: number;
 }
 
+export class PrintableClosedReworkItem {
+  id: string;
+  productName: string;
+  partNumber: string | null;
+  rejectedQty: number;
+  uom: string;
+  qcRemarks: string | null;
+  closureReason: string | null;
+  closedAt: Date | null;
+  closedByName: string | null;
+}
+
 export class PrintableDeliveryChallanDto {
   company: PrintableCompanyInfo;
   challan: PrintableChallanMeta;
@@ -156,4 +168,5 @@ export class PrintableDeliveryChallanDto {
   reworkId?: string;
   hasReworkItems?: boolean;
   originalItemsCount?: number;
+  closedReworkItems?: PrintableClosedReworkItem[];
 }

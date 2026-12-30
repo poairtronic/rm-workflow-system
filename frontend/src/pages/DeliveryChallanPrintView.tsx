@@ -524,6 +524,25 @@ export function DeliveryChallanPrintView() {
                     <span className="font-semibold text-slate-900 uppercase">{notes}</span>
                   </div>
 
+                  {/* Closed Rework Justification */}
+                  {Array.isArray(dc.closedReworkItems) && dc.closedReworkItems.length > 0 && (
+                    <div className="mb-2 p-2 border border-slate-400 bg-slate-50 text-[10px] space-y-1">
+                      <div className="font-bold uppercase text-slate-900">Closed Rework Justification</div>
+                      {dc.closedReworkItems.map((rw: any) => (
+                        <div key={rw.id} className="text-slate-800">
+                          <span className="font-semibold">{rw.productName}</span> ({rw.rejectedQty} {rw.uom}):{' '}
+                          <span>{rw.closureReason || '—'}</span>
+                          {(rw.closedByName || rw.closedAt) && (
+                            <span className="text-slate-600">
+                              {' '}— {rw.closedByName || 'User'}
+                              {rw.closedAt ? `, ${new Date(rw.closedAt).toLocaleDateString()}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   {/* Bottom Row: Company Tax Details & Authorized Signatory */}
                   <div className="flex justify-between items-end text-[11px] pt-1">
                     <div className="space-y-0.5">

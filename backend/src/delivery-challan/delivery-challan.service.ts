@@ -14,6 +14,7 @@ import { CreateDeliveryChallanDto } from './dto/create-delivery-challan.dto.js';
 import { ReturnDeliveryChallanDto } from './dto/return-delivery-challan.dto.js';
 import { QcInspectDeliveryChallanDto } from './dto/qc-inspect-delivery-challan.dto.js';
 import { ReworkReDispatchDto } from './dto/rework-re-dispatch.dto.js';
+import { CloseReworkItemDto } from './dto/close-rework-item.dto.js';
 import { VendorProcessCapability } from '../vendor/entities/vendor-process-capability.entity.js';
 import { VendorSla } from '../vendor/entities/vendor-sla.entity.js';
 import { StockBalance } from '../inventory/entities/stock-balance.entity.js';
@@ -2737,6 +2738,17 @@ export class DeliveryChallanService {
       order: { updatedAt: 'DESC' },
     });
 
+    const closedReworks =
+      typeof this.reworkRepo.find === 'function'
+        ? await this.reworkRepo.find({
+            where: { sourceDcId: id, reworkStatus: ReworkItemStatus.CLOSED_NO_REWORK },
+            relations: {
+              closedBy: true,
+            },
+            order: { closedAt: 'DESC', updatedAt: 'DESC' },
+          })
+        : [];
+
     // Determine if we should print in Rework mode
     const isExplicitOriginal = view === 'original';
     let targetReworkItems: DcReworkItem[] = [];
@@ -3132,6 +3144,17 @@ export class DeliveryChallanService {
       reworkId: isReworkMode ? targetReworkItems[0]?.id : undefined,
       hasReworkItems: activeReworks.length > 0,
       originalItemsCount: enrichedItems.length,
+      closedReworkItems: closedReworks.map((rw) => ({
+        id: rw.id,
+        productName: rw.productName,
+        partNumber: rw.partNumber ?? null,
+        rejectedQty: Number(rw.rejectedQty || 0),
+        uom: rw.uom || 'PCS',
+        qcRemarks: rw.qcRemarks ?? null,
+        closureReason: rw.closureReason ?? null,
+        closedAt: rw.closedAt ?? null,
+        closedByName: (rw.closedBy as any)?.name ?? null,
+      })),
     } as any;
   }
 
@@ -3318,7 +3341,7 @@ export class DeliveryChallanService {
         const newActualReceived = isCumulative ? incomingQty : currentActual + incomingQty;
 
         const maxAllowed = Number(challanItem.quantityDispatched);
-        if (newActualReceived > maxAllowed + 0.0001) {
+        if (reworkQtyAtVendor <= 0.0001 && newActualReceived > maxAllowed + 0.0001) {
           throw new BadRequestException(
             `Total inward quantity (${newActualReceived}) cannot exceed quantity dispatched (${maxAllowed}) for item ${dtoItem.itemId}`,
           );
@@ -3844,9 +3867,19 @@ export class DeliveryChallanService {
         product: true,
         originalVendor: true,
         reworkDc: true,
+        closedBy: true,
       },
       order: { createdAt: 'DESC' },
     });
+    for (const rw of items) {
+      if (rw.closedBy) {
+        rw.closedBy = {
+          id: (rw.closedBy as any).id,
+          name: (rw.closedBy as any).name,
+          email: (rw.closedBy as any).email,
+        } as any;
+      }
+    }
     const requestIds = Array.from(
       new Set(items.map((rw) => rw.requestId).filter((rid): rid is string => Boolean(rid))),
     );
@@ -3893,6 +3926,142 @@ export class DeliveryChallanService {
     }
     item.reworkStatus = ReworkItemStatus.MARKED_OKAY;
     return this.reworkRepo.save(item);
+  }
+
+  /**
+   * Rework Queue: Closes a rejected rework item without raising a rework DC,
+   * recording the mandatory closure reason and audit metadata, then re-evaluates
+   * the parent/source DC so it closes automatically when nothing remains open.
+   */
+  async closeReworkItem(
+    reworkId: string,
+    dto: CloseReworkItemDto,
+    userId: string,
+  ): Promise<{ reworkItem: DcReworkItem; sourceDc: DeliveryChallan | null }> {
+    const trimmedReason = String(dto?.reason ?? '').trim();
+    if (!trimmedReason) {
+      throw new BadRequestException('A reason is required to close this rework item.');
+    }
+
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    let savedReworkItem: DcReworkItem;
+    let sourceDc: DeliveryChallan | null = null;
+    let shouldNotifyDcClosed = false;
+
+    try {
+      const rwRepo = queryRunner.manager.getRepository(DcReworkItem);
+      const item = await rwRepo.findOne({
+        where: { id: reworkId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!item) {
+        throw new NotFoundException(`Rework item ${reworkId} not found`);
+      }
+
+      if (item.requestId && typeof queryRunner.manager.getRepository === 'function') {
+        const reqRepo = queryRunner.manager.getRepository(VendorDcRequest);
+        if (reqRepo && typeof reqRepo.findOne === 'function') {
+          const req = await reqRepo.findOne({ where: { requestId: item.requestId } });
+          if (req?.qcMode === VendorDcQcMode.PRODUCTION) {
+            throw new ConflictException({
+              code: 'PRODUCTION_MODE_CLOSE_BLOCKED',
+              message: `Closing rework without a rework DC is blocked for PRODUCTION-mode rework item ${reworkId}; Production controls QC verdicts for this line.`,
+            });
+          }
+        }
+      }
+
+      if (
+        item.reworkStatus !== ReworkItemStatus.PENDING_ACK &&
+        item.reworkStatus !== ReworkItemStatus.MARKED_OKAY
+      ) {
+        throw new BadRequestException(
+          `Rework item cannot be closed from status ${item.reworkStatus}`,
+        );
+      }
+
+      item.reworkStatus = ReworkItemStatus.CLOSED_NO_REWORK;
+      item.closureReason = trimmedReason;
+      item.closedAt = new Date();
+      item.closedById = userId;
+      savedReworkItem = await rwRepo.save(item);
+
+      if (item.sourceDcId) {
+        const dcRepo = queryRunner.manager.getRepository(DeliveryChallan);
+        const lockedSourceDc = await dcRepo.findOne({
+          where: { id: item.sourceDcId },
+          lock: { mode: 'pessimistic_write' },
+        });
+
+        if (lockedSourceDc) {
+          sourceDc = lockedSourceDc;
+          if (lockedSourceDc.status !== DeliveryChallanStatus.CLOSED) {
+            const dcItems = await queryRunner.manager.getRepository(DeliveryChallanItem).find({
+              where: { challanId: lockedSourceDc.id },
+            });
+            const allSourceReworks = await rwRepo.find({
+              where: { sourceDcId: lockedSourceDc.id },
+              relations: { reworkDc: true },
+            });
+
+            const isType1 =
+              lockedSourceDc.type === DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD ||
+              lockedSourceDc.type === DeliveryChallanType.SPL_PROCESS;
+            const allFullyAccounted =
+              dcItems.length > 0 &&
+              dcItems.every((i) => {
+                const target = !isType1
+                  ? Number(i.expectedReturnQty ?? i.expectedOutputQuantity ?? i.quantityDispatched)
+                  : Number(i.quantityDispatched);
+                const accounted = Number(i.qcPassedQty || 0) + Number(i.qcRejectedQty || 0);
+                const inQc = Number(i.qcPendingQty || 0);
+                return accounted >= target - 0.0001 && inQc <= 0.0001;
+              });
+
+            const hasOpenRework = allSourceReworks.some((rw) => {
+              if (rw.id === savedReworkItem.id) return false;
+              if (rw.reworkStatus === ReworkItemStatus.CLOSED_NO_REWORK) return false;
+              if (rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED) {
+                const rwDcStatus = rw.reworkDc?.status;
+                if (
+                  rwDcStatus === DeliveryChallanStatus.CLOSED ||
+                  rwDcStatus === DeliveryChallanStatus.RETURNED
+                ) {
+                  return false;
+                }
+              }
+              return true;
+            });
+
+            if (allFullyAccounted && !hasOpenRework) {
+              lockedSourceDc.status = DeliveryChallanStatus.CLOSED;
+              sourceDc = await dcRepo.save(lockedSourceDc);
+              shouldNotifyDcClosed = true;
+            }
+          }
+        }
+      }
+
+      await queryRunner.commitTransaction();
+    } catch (error) {
+      await queryRunner.rollbackTransaction();
+      throw error;
+    } finally {
+      await queryRunner.release();
+    }
+
+    if (shouldNotifyDcClosed && sourceDc) {
+      this.fireNotification('DC_CLOSED', sourceDc, userId);
+    }
+
+    return {
+      reworkItem: savedReworkItem,
+      sourceDc,
+    };
   }
 
   /**

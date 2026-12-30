@@ -1,7 +1,6 @@
 import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { extractErrorMessage } from '../../utils/extractErrorMessage';
 import {
   CheckCircle2,
   Send,
@@ -11,10 +10,21 @@ import {
   ShieldCheck,
   Search,
   Printer,
+  Lock,
 } from 'lucide-react';
 import { deliveryChallanApi } from '../../services/api';
 import type { DcReworkItemDto, DeliveryChallanDto } from '../../types/delivery-challan.dto';
 import { CreateReworkDcModal } from './CreateReworkDcModal';
+import { ReworkActionModal, type ReworkActionModalMode } from './ReworkActionModal';
+
+export function isReworkItemClosed(item: DcReworkItemDto): boolean {
+  if (item.reworkStatus === 'CLOSED_NO_REWORK') return true;
+  if (item.reworkStatus === 'RE_DISPATCHED') {
+    const dcStatus = item.reworkDc?.status;
+    if (dcStatus === 'CLOSED' || dcStatus === 'RETURNED') return true;
+  }
+  return false;
+}
 
 interface ReworkQueueTableProps {
   onSelectDc?: (dc: DeliveryChallanDto) => void;
@@ -51,28 +61,23 @@ export const getReworkQueueTypeInfo = (dcType?: string) => {
 };
 
 export function ReworkQueueTable({ onSelectDc, challans }: ReworkQueueTableProps = {}) {
-  const queryClient = useQueryClient();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedReworkItem, setSelectedReworkItem] = useState<DcReworkItemDto | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [actionItem, setActionItem] = useState<DcReworkItemDto | null>(null);
+  const [actionModalMode, setActionModalMode] = useState<ReworkActionModalMode>('CHOICE');
+  const [isActionModalOpen, setIsActionModalOpen] = useState(false);
 
   const { data: reworkItems = [], isLoading } = useQuery({
     queryKey: ['rework-items'],
     queryFn: () => deliveryChallanApi.getReworkItems(),
   });
 
-  const markOkayMutation = useMutation({
-    mutationFn: (id: string) => deliveryChallanApi.markReworkItemOkay(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['rework-items'] });
-      toast.success('Rework item verified and marked ready for re-dispatch under same SC/PO!');
-    },
-    onError: (err: any) => {
-      toast.error(extractErrorMessage(err, 'Failed to acknowledge rework item'));
-    },
-  });
+  const activeItems = (reworkItems as DcReworkItemDto[]).filter(
+    (item) => !isReworkItemClosed(item),
+  );
 
-  const filteredItems = (reworkItems as DcReworkItemDto[]).filter((item) => {
+  const filteredItems = activeItems.filter((item) => {
     if (!searchTerm) return true;
     const q = searchTerm.toLowerCase();
     return (
@@ -263,8 +268,11 @@ export function ReworkQueueTable({ onSelectDc, challans }: ReworkQueueTableProps
                         {item.reworkStatus === 'PENDING_ACK' && item.qcMode !== 'PRODUCTION' && (
                           <button
                             type="button"
-                            onClick={() => markOkayMutation.mutate(item.id)}
-                            disabled={markOkayMutation.isPending}
+                            onClick={() => {
+                              setActionItem(item);
+                              setActionModalMode('CHOICE');
+                              setIsActionModalOpen(true);
+                            }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 text-amber-900 hover:bg-amber-100 border border-amber-300 rounded-lg text-xs font-semibold transition-all shadow-sm cursor-pointer"
                           >
                             <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
@@ -274,17 +282,33 @@ export function ReworkQueueTable({ onSelectDc, challans }: ReworkQueueTableProps
 
                         {((item.reworkStatus === 'PENDING_ACK' && item.qcMode === 'PRODUCTION') ||
                           item.reworkStatus === 'MARKED_OKAY') && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedReworkItem(item);
-                              setIsModalOpen(true);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white hover:bg-primary-secondary rounded-lg text-xs font-semibold transition-all shadow-sm cursor-pointer"
-                          >
-                            <Send className="w-3.5 h-3.5" />
-                            <span>Create Rework DC</span>
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedReworkItem(item);
+                                setIsModalOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white hover:bg-primary-secondary rounded-lg text-xs font-semibold transition-all shadow-sm cursor-pointer"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              <span>Create Rework DC</span>
+                            </button>
+                            {item.reworkStatus === 'MARKED_OKAY' && item.qcMode !== 'PRODUCTION' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActionItem(item);
+                                  setActionModalMode('CLOSE_REASON');
+                                  setIsActionModalOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300 rounded-lg text-xs font-semibold transition-all shadow-sm cursor-pointer"
+                              >
+                                <Lock className="w-3 h-3" />
+                                <span>Close</span>
+                              </button>
+                            )}
+                          </div>
                         )}
 
                         {item.reworkStatus === 'RE_DISPATCHED' && (
@@ -335,6 +359,21 @@ export function ReworkQueueTable({ onSelectDc, challans }: ReworkQueueTableProps
           </table>
         </div>
       </div>
+
+      {/* Rework Choice / Close Reason Modal */}
+      <ReworkActionModal
+        isOpen={isActionModalOpen}
+        reworkItem={actionItem}
+        initialMode={actionModalMode}
+        onClose={() => {
+          setIsActionModalOpen(false);
+          setActionItem(null);
+        }}
+        onProceedToCreateDc={(updatedItem) => {
+          setSelectedReworkItem(updatedItem);
+          setIsModalOpen(true);
+        }}
+      />
 
       {/* One-Click Rework Re-Dispatch Modal */}
       <CreateReworkDcModal

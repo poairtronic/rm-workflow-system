@@ -15,8 +15,8 @@ import {
 } from 'lucide-react';
 import { deliveryChallanApi } from '../../services/api';
 import { collapseSetItemsForDisplay, getDcQcActionState, isBothQcMode, isProductionQcMode } from '../../utils/vendorDcQcMode';
-import type { DeliveryChallanDto } from '../../types/delivery-challan.dto';
-import { ReworkQueueTable } from './ReworkQueueTable';
+import type { DcReworkItemDto, DeliveryChallanDto } from '../../types/delivery-challan.dto';
+import { ReworkQueueTable, getReworkQueueTypeInfo, isReworkItemClosed } from './ReworkQueueTable';
 
 export type CustodyBoardTab =
   | 'ALL'
@@ -177,6 +177,7 @@ export function ActiveCustodyBoard({
   defaultTab = 'ALL',
 }: ActiveCustodyBoardProps) {
   const [statusFilter, setStatusFilter] = useState<CustodyBoardTab>(defaultTab);
+  const [closedView, setClosedView] = useState<'DCS' | 'REWORK'>('DCS');
 
   const { data: reworkItems = [] } = useQuery({
     queryKey: ['rework-items'],
@@ -185,11 +186,15 @@ export function ActiveCustodyBoard({
   });
 
   const activeReworkCount = useMemo(() => {
-    return (reworkItems as any[]).filter(
-      (r) =>
-        r.reworkStatus !== 'RE_DISPATCHED' &&
-        r.reworkStatus !== 'CLOSED_NO_REWORK',
+    return (reworkItems as DcReworkItemDto[]).filter(
+      (r) => !isReworkItemClosed(r),
     ).length;
+  }, [reworkItems]);
+
+  const closedReworkItems = useMemo(() => {
+    return (reworkItems as DcReworkItemDto[]).filter(
+      (r) => r.reworkStatus === 'CLOSED_NO_REWORK',
+    );
   }, [reworkItems]);
 
   const reworkTargetMap = useMemo(() => {
@@ -495,10 +500,171 @@ export function ActiveCustodyBoard({
         </div>
       </div>
 
+      {/* Closed DC sub-toggle */}
+      {statusFilter === 'CLOSED' && (
+        <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setClosedView('DCS')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer ${
+              closedView === 'DCS'
+                ? 'bg-slate-800 text-white shadow-sm'
+                : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            Closed DCs
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-semibold ${
+                closedView === 'DCS' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-800'
+              }`}
+            >
+              {counts.closed}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setClosedView('REWORK')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer ${
+              closedView === 'REWORK'
+                ? 'bg-slate-800 text-white shadow-sm'
+                : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            Closed Rework
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-semibold ${
+                closedView === 'REWORK' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-800'
+              }`}
+            >
+              {closedReworkItems.length}
+            </span>
+          </button>
+        </div>
+      )}
+
       {/* Render Rework Queue if Tab 5 selected */}
       {statusFilter === 'REWORK' ? (
         <div className="p-4 bg-slate-50/50">
           <ReworkQueueTable onSelectDc={onSelect} challans={challans} />
+        </div>
+      ) : statusFilter === 'CLOSED' && closedView === 'REWORK' ? (
+        <div className="overflow-x-auto w-full">
+          <table className="w-full text-sm text-left whitespace-nowrap">
+            <thead className="bg-white border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+              <tr>
+                <th className="px-5 py-3">Source DC #</th>
+                <th className="px-5 py-3">Type</th>
+                <th className="px-5 py-3">SC # / PO #</th>
+                <th className="px-5 py-3">Item / Material</th>
+                <th className="px-5 py-3">Original Vendor</th>
+                <th className="px-5 py-3 text-right">Rejected Qty</th>
+                <th className="px-5 py-3">QC Remarks</th>
+                <th className="px-5 py-3">Closure Reason</th>
+                <th className="px-5 py-3">Closed By / At</th>
+                <th className="px-5 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {closedReworkItems.length === 0 ? (
+                <tr>
+                  <td colSpan={10} className="px-6 py-12 text-center text-sm text-slate-500">
+                    No rework items have been closed without a rework DC.
+                  </td>
+                </tr>
+              ) : (
+                closedReworkItems.map((item) => {
+                  const typeInfo = getReworkQueueTypeInfo(item.dcType);
+                  const matchedDc = challans.find(
+                    (c) =>
+                      c.id === item.sourceDcId ||
+                      (c.challanNumber || c.dcNumber) === item.sourceDcNumber,
+                  );
+                  return (
+                    <tr key={item.id} className="hover:bg-slate-50 transition-colors h-14">
+                      <td className="px-5 py-2 font-mono text-xs font-semibold text-slate-900">
+                        {item.sourceDcNumber}
+                      </td>
+                      <td className="px-5 py-2">
+                        <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${typeInfo.className}`}>
+                          {typeInfo.shortLabel}
+                        </span>
+                      </td>
+                      <td className="px-5 py-2 text-xs">
+                        {item.scNumber || item.poNumber ? (
+                          <div className="flex flex-col">
+                            {item.scNumber && (
+                              <span className="font-mono font-bold text-blue-700">{item.scNumber}</span>
+                            )}
+                            {item.poNumber && (
+                              <span className="text-[10px] text-purple-700 font-mono font-semibold">{item.poNumber}</span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400 italic text-xs">General / Stock</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-2 max-w-xs">
+                        <p className="font-semibold text-slate-900 text-xs truncate" title={item.productName}>
+                          {item.productName}
+                        </p>
+                        {item.partNumber && item.partNumber !== item.productName && (
+                          <p className="text-[11px] text-slate-400 font-mono truncate">{item.partNumber}</p>
+                        )}
+                      </td>
+                      <td className="px-5 py-2 text-xs text-slate-700 font-medium">
+                        {item.originalVendorName}
+                      </td>
+                      <td className="px-5 py-2 text-right tabular-nums">
+                        <span className="font-mono font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 text-xs">
+                          {item.rejectedQty} {item.uom}
+                        </span>
+                      </td>
+                      <td className="px-5 py-2 text-xs text-slate-600 max-w-xs truncate" title={item.qcRemarks || ''}>
+                        {item.qcRemarks || <span className="text-slate-400 italic">None noted</span>}
+                      </td>
+                      <td className="px-5 py-2 text-xs text-slate-800 max-w-sm whitespace-normal break-words">
+                        {item.closureReason || <span className="text-slate-400 italic">—</span>}
+                      </td>
+                      <td className="px-5 py-2 text-xs text-slate-600">
+                        <div className="font-medium text-slate-800">
+                          {item.closedBy?.name || 'System'}
+                        </div>
+                        <div className="text-[11px] text-slate-400 tabular-nums">
+                          {item.closedAt ? new Date(item.closedAt).toLocaleString() : '—'}
+                        </div>
+                      </td>
+                      <td className="px-5 py-2 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {matchedDc && (
+                            <button
+                              type="button"
+                              onClick={() => onSelect(matchedDc)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium rounded-md hover:bg-slate-200 cursor-pointer"
+                            >
+                              <Eye className="w-3 h-3" />
+                              View DC
+                            </button>
+                          )}
+                          {item.sourceDcId && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                window.open(`/dispatch/delivery-challan/${item.sourceDcId}/print`, '_blank')
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 rounded-md border border-slate-300 cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5 text-blue-600" />
+                              Print
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
       ) : (
         /* Regular DC Custody Table */

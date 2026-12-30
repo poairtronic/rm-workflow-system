@@ -681,6 +681,12 @@ export const deliveryChallanApi = {
   markReworkItemOkay: (reworkId: string) => {
     return api.patch<DcReworkItemDto>(`/api/delivery-challans/rework-items/${reworkId}/mark-okay`);
   },
+  closeReworkItem: (reworkId: string, reason: string) => {
+    return api.patch<{ reworkItem: DcReworkItemDto; sourceDc?: DeliveryChallanDto | null }>(
+      `/api/delivery-challans/rework-items/${reworkId}/close`,
+      { reason },
+    );
+  },
   reDispatchReworkItem: (reworkId: string, data: ReworkReDispatchDto) => {
     return api.post<{ reworkItem: DcReworkItemDto; deliveryChallan: DeliveryChallanDto }>(
       `/api/delivery-challans/rework-items/${reworkId}/re-dispatch`,

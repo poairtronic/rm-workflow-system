@@ -7,6 +7,7 @@ import { CreateDeliveryChallanDto } from './dto/create-delivery-challan.dto.js';
 import { ReturnDeliveryChallanDto } from './dto/return-delivery-challan.dto.js';
 import { QcInspectDeliveryChallanDto } from './dto/qc-inspect-delivery-challan.dto.js';
 import { ReworkReDispatchDto } from './dto/rework-re-dispatch.dto.js';
+import { CloseReworkItemDto } from './dto/close-rework-item.dto.js';
 import { CreateSplDcDto } from './dto/create-spl-dc.dto.js';
 import { LockCheckDto } from './dto/lock-check.dto.js';
 import { CloseDeliveryChallanDto } from './dto/close-delivery-challan.dto.js';
@@ -167,6 +168,17 @@ export class DeliveryChallanController {
   @Roles(UserRole.STORES, UserRole.ADMIN)
   async markReworkItemOkay(@Param('reworkId', ParseUUIDPipe) reworkId: string) {
     return this.deliveryChallanService.markReworkItemOkay(reworkId);
+  }
+
+  @Patch('rework-items/:reworkId/close')
+  @Roles(UserRole.STORES, UserRole.ADMIN)
+  async closeReworkItem(
+    @Param('reworkId', ParseUUIDPipe) reworkId: string,
+    @Body() dto: CloseReworkItemDto,
+    @Request() req: any,
+  ) {
+    const userId = req.user.userId;
+    return this.deliveryChallanService.closeReworkItem(reworkId, dto, userId);
   }
 
   @Post('rework-items/:reworkId/re-dispatch')

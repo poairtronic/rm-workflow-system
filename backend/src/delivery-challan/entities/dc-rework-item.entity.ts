@@ -14,6 +14,7 @@ import { SalesOrderComponent } from '../../sc/entities/sc.entity.js';
 import { PurchaseOrder } from '../../po/entities/po.entity.js';
 import { Product } from '../../inventory/entities/product.entity.js';
 import { Vendor } from '../../vendor/entities/vendor.entity.js';
+import { User } from '../../users/entities/user.entity.js';
 
 export enum ReworkItemStatus {
   PENDING_ACK = 'PENDING_ACK',
@@ -146,6 +147,19 @@ export class DcReworkItem {
 
   @Column({ name: 'cycle_qc_rejected_qty', type: 'numeric', precision: 12, scale: 3, default: 0 })
   cycleQcRejectedQty: number;
+
+  @Column({ name: 'closure_reason', type: 'text', nullable: true })
+  closureReason?: string | null;
+
+  @Column({ name: 'closed_at', type: 'timestamptz', nullable: true })
+  closedAt?: Date | null;
+
+  @Column({ name: 'closed_by_id', type: 'uuid', nullable: true })
+  closedById?: string | null;
+
+  @ManyToOne(() => User, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'closed_by_id' })
+  closedBy?: Relation<User> | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

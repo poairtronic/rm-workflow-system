@@ -64,9 +64,13 @@ export interface DcReworkItemDto {
   suggestedVendorName?: string | null;
   rejectedQty: number;
   qcRemarks?: string | null;
-  reworkStatus: 'PENDING_ACK' | 'MARKED_OKAY' | 'RE_DISPATCHED';
+  reworkStatus: 'PENDING_ACK' | 'MARKED_OKAY' | 'RE_DISPATCHED' | 'CLOSED_NO_REWORK';
   reworkDcId?: string | null;
   reworkDcNumber?: string | null;
+  closureReason?: string | null;
+  closedAt?: string | null;
+  closedById?: string | null;
+  closedBy?: { id: string; name?: string | null; email?: string | null } | null;
   createdAt: string;
   updatedAt: string;
   sourceDc?: any;
