@@ -5,6 +5,7 @@ import {
   DeliveryChallan,
   DeliveryChallanType,
 } from '../../delivery-challan/entities/delivery-challan.entity.js';
+import { extractGradeTag } from '../../delivery-challan/utils/vendor-dc-match.util.js';
 
 export interface IntegrationDcLineRecord {
   lineId: string;
@@ -13,6 +14,7 @@ export interface IntegrationDcLineRecord {
   scId: string | null;
   scNumber: string | null;
   productName: string | null;
+  setHalf: 'HM' | 'LM' | null;
   qtySent: number;
   qtyReceived: number;
   actualReceivedQty: number;
@@ -125,6 +127,7 @@ export class IntegrationDcService {
           scNumber:
             item.sc?.scNumber ?? item.partNumber ?? dc.sc?.scNumber ?? null,
           productName: item.partName ?? item.product?.name ?? null,
+          setHalf: extractGradeTag(item.partName ?? item.product?.name ?? null),
           qtySent: Number(item.quantityDispatched ?? 0),
           qtyReceived: Number(item.quantityReturned ?? 0),
           actualReceivedQty: Number(item.actualReceivedQty ?? 0),

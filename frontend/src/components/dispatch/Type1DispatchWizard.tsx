@@ -209,6 +209,16 @@ export function Type1DispatchWizard() {
 
   // Selected Production requests (keyed by requestId)
   const [selectedRequests, setSelectedRequests] = useState<Record<string, SelectedRequestState>>({});
+  const [opPromptCandidates, setOpPromptCandidates] = useState<Array<{
+    requestId: string;
+    scNumber: string;
+    productName: string;
+    operationName: string;
+    vendorId: string;
+    vendorName: string;
+    pendingQty: number;
+  }> | null>(null);
+  const [pendingSubmitPayload, setPendingSubmitPayload] = useState<any | null>(null);
 
   // Product-level Lock Modal state
   const [lockConflicts, setLockConflicts] = useState<ProductLockConflict[]>([]);
@@ -476,6 +486,15 @@ export function Type1DispatchWizard() {
         return;
       }
 
+      if (
+        errObj?.code === 'OPERATION_SELECTION_REQUIRED' &&
+        Array.isArray(errObj.candidates) &&
+        errObj.candidates.length > 0
+      ) {
+        setOpPromptCandidates(errObj.candidates);
+        return;
+      }
+
       const rawMsg =
         errorData?.message ||
         errorData?.error?.message ||
@@ -516,6 +535,22 @@ export function Type1DispatchWizard() {
       quantityDispatched: Number(entry.req.quantity),
     }));
 
+    for (const block of manualBlocksToSubmit) {
+      for (const item of block.items || []) {
+        if (!item?.isSetItem) continue;
+        const q = Number(item.quantity);
+        if (!Number.isFinite(q) || q <= 0 || Math.abs(q - Math.round(q)) > 0.0001) {
+          toast.error('Set quantity must be a whole number (fractions are never floored).');
+          return;
+        }
+        const intQ = Math.round(q);
+        if (intQ % 2 === 1 && (item.hmQty == null || item.lmQty == null)) {
+          toast.error(`Odd set quantity (${intQ}): please choose HM or LM for the extra 1 piece.`);
+          return;
+        }
+      }
+    }
+
     const manualItems = manualBlocksToSubmit.flatMap((block: any) => {
       const targetSc = (scList as any[])?.find((s: any) => s.id === block.scId);
       const scRmItems = (targetSc?.rmRequest?.items as any[]) || [];
@@ -541,19 +576,22 @@ export function Type1DispatchWizard() {
           }
         }
 
+        const isSet = Boolean(item.isSetItem);
         return {
-          ...item,
           productId: resolvedProductId || undefined,
           rmItemId: resolvedRmItemId,
           binId: item.binId || undefined,
           scId: block.scId,
           processId: block.processId || undefined,
-          processName: block.processName?.trim() || manualBlocksToSubmit?.[0]?.processName?.trim() || undefined,
+          processName: block.processName?.trim() || undefined,
           partNumber: resolvedPartNumber,
           partName: resolvedPartName,
           description: item.description?.trim() || undefined,
           batchNumber: item.batchNumber?.trim() || undefined,
           quantityDispatched: Number(item.quantity),
+          ...(isSet && item.hmQty != null && item.lmQty != null
+            ? { hmQty: Number(item.hmQty), lmQty: Number(item.lmQty) }
+            : {}),
         };
       });
     });
@@ -573,6 +611,7 @@ export function Type1DispatchWizard() {
       items: [...linkedItems, ...manualItems],
     };
 
+    setPendingSubmitPayload(payload);
     createDcMutation.mutate(payload);
   };
 
@@ -1221,6 +1260,67 @@ export function Type1DispatchWizard() {
         onClose={() => setShowLockModal(false)}
         conflicts={lockConflicts}
       />
+
+      {/* Operation Selection Modal when pending requests differ by operation */}
+      {opPromptCandidates && opPromptCandidates.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50">
+              <h3 className="text-sm font-bold text-slate-900">
+                Select Operation to Link
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Multiple pending Production requests match this SC and product with different operations. Choose which operation this DC is for.
+              </p>
+            </div>
+            <div className="p-4 space-y-2 max-h-80 overflow-y-auto">
+              {opPromptCandidates.map((cand) => (
+                <button
+                  key={cand.requestId}
+                  type="button"
+                  onClick={() => {
+                    const opName = cand.operationName;
+                    setOpPromptCandidates(null);
+                    if (pendingSubmitPayload) {
+                      const nextPayload = {
+                        ...pendingSubmitPayload,
+                        processName: pendingSubmitPayload.processName || opName,
+                        items: (pendingSubmitPayload.items || []).map((it: any) =>
+                          !it.requestId && !it.processName
+                            ? { ...it, processName: opName }
+                            : it,
+                        ),
+                      };
+                      setPendingSubmitPayload(nextPayload);
+                      createDcMutation.mutate(nextPayload);
+                    }
+                  }}
+                  className="w-full text-left p-3 rounded-lg border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-indigo-800">{cand.operationName}</span>
+                    <span className="font-mono font-semibold text-slate-700">
+                      Pending: {cand.pendingQty}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 mt-1">
+                    {cand.scNumber} • {cand.productName} • Vendor: {cand.vendorName || 'N/A'}
+                  </div>
+                </button>
+              ))}
+            </div>
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setOpPromptCandidates(null)}
+                className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -191,6 +191,7 @@ export interface DcLineSummary {
   dcItemId: string;
   vendorId: string;
   vendorName: string;
+  setHalf: 'HM' | 'LM' | null;
   quantity: number;
   dcStatus: string;
   returnedQty: number;
@@ -1036,6 +1037,7 @@ export class IntegrationVendorRequestService {
           dcItemId: it.id,
           vendorId: it.challan.vendorId,
           vendorName: it.challan.vendor?.name ?? '',
+          setHalf: extractGradeTag(it.partName || it.poPartLabel || it.partNumber || ''),
           quantity: this.roundQty(Number(it.quantityDispatched ?? 0)),
           dcStatus: it.challan.status,
           returnedQty: this.roundQty(linePending + linePassed + lineRejected),

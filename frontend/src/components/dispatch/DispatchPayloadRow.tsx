@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, unwrapList, deliveryChallanApi } from '../../services/api';
 import { masterDataService } from '../../services/masterDataService';
 import { SearchSelect, type SearchSelectOption } from '../ui/SearchSelect';
+import { extractGradeTag } from '../../utils/vendorDcQcMode';
 
 export function DispatchPayloadRow({
   blockIndex,
@@ -195,6 +196,70 @@ export function DispatchPayloadRow({
   }, [selectedSc]);
 
   const scItemId = watch(`scBlocks.${blockIndex}.items.${index}.scItemId`);
+  const hmQty = watch(`scBlocks.${blockIndex}.items.${index}.hmQty`);
+  const lmQty = watch(`scBlocks.${blockIndex}.items.${index}.lmQty`);
+
+  const selectedRmItem = useMemo(() => {
+    if (!scItemId || scItemId === 'sc_assembly') return null;
+    return scRmItems.find((it: any) => it.id === scItemId) || null;
+  }, [scItemId, scRmItems]);
+
+  const isRealSetItem = useMemo(() => {
+    if (!isType1 || !selectedRmItem) return false;
+    const isSetFlag = Boolean(selectedRmItem.isSet ?? selectedRmItem.is_set);
+    const label = selectedRmItem.partName || selectedRmItem.part_name || selectedRmItem.material || '';
+    return isSetFlag && !extractGradeTag(label);
+  }, [isType1, selectedRmItem]);
+
+  const parsedDispatchQty = Number(dispatchQty);
+  const isSetFractional =
+    isRealSetItem &&
+    Number.isFinite(parsedDispatchQty) &&
+    parsedDispatchQty > 0 &&
+    Math.abs(parsedDispatchQty - Math.round(parsedDispatchQty)) > 0.0001;
+  const setIntQty =
+    isRealSetItem &&
+    Number.isFinite(parsedDispatchQty) &&
+    parsedDispatchQty > 0 &&
+    !isSetFractional
+      ? Math.round(parsedDispatchQty)
+      : 0;
+  const isSetOdd = setIntQty > 0 && setIntQty % 2 === 1;
+  const setHalfBase = Math.floor(setIntQty / 2);
+
+  useEffect(() => {
+    if (!isType1) return;
+    setValue(`scBlocks.${blockIndex}.items.${index}.isSetItem`, isRealSetItem);
+    if (!isRealSetItem || setIntQty <= 0) {
+      setValue(`scBlocks.${blockIndex}.items.${index}.hmQty`, undefined);
+      setValue(`scBlocks.${blockIndex}.items.${index}.lmQty`, undefined);
+      return;
+    }
+    if (setIntQty % 2 === 0) {
+      const half = setIntQty / 2;
+      if (hmQty !== half || lmQty !== half) {
+        setValue(`scBlocks.${blockIndex}.items.${index}.hmQty`, half);
+        setValue(`scBlocks.${blockIndex}.items.${index}.lmQty`, half);
+      }
+      return;
+    }
+    // Odd quantity: keep only if valid explicit choice for this exact qty; never default silently
+    const curHm = Number(hmQty);
+    const curLm = Number(lmQty);
+    const isValidOddChoice =
+      hmQty !== undefined &&
+      hmQty !== null &&
+      lmQty !== undefined &&
+      lmQty !== null &&
+      Number.isInteger(curHm) &&
+      Number.isInteger(curLm) &&
+      curHm + curLm === setIntQty &&
+      Math.abs(curHm - curLm) === 1;
+    if (!isValidOddChoice && (hmQty !== undefined || lmQty !== undefined)) {
+      setValue(`scBlocks.${blockIndex}.items.${index}.hmQty`, undefined);
+      setValue(`scBlocks.${blockIndex}.items.${index}.lmQty`, undefined);
+    }
+  }, [isType1, isRealSetItem, setIntQty, hmQty, lmQty, setValue, blockIndex, index]);
 
   const currentPartName = watch(`scBlocks.${blockIndex}.items.${index}.partName`);
   const currentProductId = watch(`scBlocks.${blockIndex}.items.${index}.productId`);
@@ -551,6 +616,53 @@ export function DispatchPayloadRow({
                 <p className="mt-0.5 text-[10px] text-rose-600 font-bold">
                   Requested quantity exceeds available {lockInfo.available} units.
                 </p>
+              )}
+              {isRealSetItem && isSetFractional && (
+                <p className="mt-1 text-[11px] font-semibold text-rose-600">
+                  Set quantity must be a whole number (fractions are never floored).
+                </p>
+              )}
+              {isRealSetItem && setIntQty > 0 && !isSetOdd && (
+                <p className="mt-1 text-[11px] font-medium text-indigo-700">
+                  Equal set split: <strong>{setIntQty / 2} HM</strong> + <strong>{setIntQty / 2} LM</strong> (prints as 1 line without HM/LM).
+                </p>
+              )}
+              {isRealSetItem && isSetOdd && (
+                <div className="mt-2 p-2 rounded-lg bg-amber-50 border border-amber-300 space-y-1.5">
+                  <p className="text-[11px] font-semibold text-amber-900">
+                    Odd set qty ({setIntQty}): extra 1 piece is:
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setValue(`scBlocks.${blockIndex}.items.${index}.hmQty`, setHalfBase + 1, { shouldValidate: true });
+                        setValue(`scBlocks.${blockIndex}.items.${index}.lmQty`, setHalfBase, { shouldValidate: true });
+                      }}
+                      className={`flex-1 px-2.5 py-1.5 rounded-md text-xs font-bold border cursor-pointer transition-colors ${
+                        Number(hmQty) === setHalfBase + 1 && Number(lmQty) === setHalfBase
+                          ? 'bg-indigo-600 text-white border-indigo-700'
+                          : 'bg-white text-slate-800 border-amber-300 hover:bg-amber-100'
+                      }`}
+                    >
+                      HM ({setHalfBase + 1} HM / {setHalfBase} LM)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setValue(`scBlocks.${blockIndex}.items.${index}.hmQty`, setHalfBase, { shouldValidate: true });
+                        setValue(`scBlocks.${blockIndex}.items.${index}.lmQty`, setHalfBase + 1, { shouldValidate: true });
+                      }}
+                      className={`flex-1 px-2.5 py-1.5 rounded-md text-xs font-bold border cursor-pointer transition-colors ${
+                        Number(lmQty) === setHalfBase + 1 && Number(hmQty) === setHalfBase
+                          ? 'bg-indigo-600 text-white border-indigo-700'
+                          : 'bg-white text-slate-800 border-amber-300 hover:bg-amber-100'
+                      }`}
+                    >
+                      LM ({setHalfBase} HM / {setHalfBase + 1} LM)
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           </div>

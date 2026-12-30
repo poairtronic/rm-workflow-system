@@ -427,6 +427,22 @@ export class DeliveryChallanService {
         dto.items.find(i => i.processName?.trim())?.processName?.trim() ||
         null;
 
+      // Track whether multiple lines share the same SC + product with different operations
+      // so print/line descriptions always identify the operation when needed.
+      const multiOpKeys = new Set<string>();
+      const opsByScProd = new Map<string, Set<string>>();
+      for (const it of dto.items) {
+        const opKey = normMatchText(it.processName || resolvedProcessName || '');
+        const scProdKey = `${it.scId || headerScId || ''}|${normMatchText(it.partName || it.productId || '')}`;
+        if (!opKey || !scProdKey) continue;
+        const set = opsByScProd.get(scProdKey) ?? new Set<string>();
+        set.add(opKey);
+        opsByScProd.set(scProdKey, set);
+      }
+      for (const [scProdKey, ops] of opsByScProd.entries()) {
+        if (ops.size > 1) multiOpKeys.add(scProdKey);
+      }
+
       // Resolve canonical RM item & lock inputs for Type 1 before insert
       const resolvedLinkedByRequestId = new Map<
         string,
@@ -711,9 +727,9 @@ export class DeliveryChallanService {
 
           if (isRealSetLine && !hasUnSplitPendingReq) {
             // Set item (rmItem.isSet === true, no unsplit guard):
-            // 1. Reject fractional qty.
-            // 2. Fill pending HM/LM requests first (oldest first).
-            // 3. Distribute remaining qty equally; odd or single piece goes to HM. Never ask.
+            // 1. Reject fractional qty (never floor).
+            // 2. Even qty splits equally (half HM, half LM).
+            // 3. Any odd qty (1, 3, 5...) requires explicit hmQty/lmQty — NEVER default silently.
             const totalQty = Number(itemDto.quantityDispatched ?? 0);
             if (
               !Number.isFinite(totalQty) ||
@@ -722,56 +738,98 @@ export class DeliveryChallanService {
             ) {
               throw new BadRequestException({
                 code: 'SET_QTY_MUST_BE_INTEGER',
-                message: `Set item quantity (${totalQty}) must be a whole number (cannot split fractional pieces).`,
+                message: `Set item quantity (${totalQty}) must be a whole number (fractions are never floored).`,
               });
             }
             const intTotal = Math.round(totalQty);
+            const hasExplicitSplit = itemDto.hmQty != null || itemDto.lmQty != null;
 
-            const hmReqs = baseMatchedReqs.filter(
+            let hmBudget: number;
+            let lmBudget: number;
+            if (intTotal % 2 === 0) {
+              const half = intTotal / 2;
+              if (hasExplicitSplit) {
+                const hm = Number(itemDto.hmQty);
+                const lm = Number(itemDto.lmQty);
+                if (
+                  !Number.isInteger(hm) ||
+                  !Number.isInteger(lm) ||
+                  hm < 0 ||
+                  lm < 0 ||
+                  hm + lm !== intTotal ||
+                  hm !== lm
+                ) {
+                  throw new BadRequestException({
+                    code: 'INVALID_SET_SPLIT',
+                    message: `Even set quantity (${intTotal}) must split equally (${half} HM / ${half} LM).`,
+                  });
+                }
+              }
+              hmBudget = half;
+              lmBudget = half;
+            } else {
+              const half = Math.floor(intTotal / 2);
+              if (!hasExplicitSplit || itemDto.hmQty == null || itemDto.lmQty == null) {
+                throw new BadRequestException({
+                  code: 'SET_ODD_QTY_CHOICE_REQUIRED',
+                  message: `Odd set quantity (${intTotal}): choose whether the extra 1 piece is HM (${half + 1}/${half}) or LM (${half}/${half + 1}).`,
+                  totalQty: intTotal,
+                  baseQty: half,
+                  options: ['HM', 'LM'],
+                });
+              }
+              const hm = Number(itemDto.hmQty);
+              const lm = Number(itemDto.lmQty);
+              if (
+                !Number.isInteger(hm) ||
+                !Number.isInteger(lm) ||
+                hm < 0 ||
+                lm < 0 ||
+                hm + lm !== intTotal ||
+                Math.abs(hm - lm) !== 1
+              ) {
+                throw new BadRequestException({
+                  code: 'INVALID_SET_SPLIT',
+                  message: `Odd set quantity (${intTotal}) must be split as ${half + 1} HM / ${half} LM or ${half} HM / ${half + 1} LM.`,
+                });
+              }
+              hmBudget = hm;
+              lmBudget = lm;
+            }
+
+            // Filter by operation when matching pending HM/LM requests; ask if ambiguous and no op specified
+            const lineOpNorm = normMatchText(itemDto.processName || '');
+            const filterReqsByOp = (reqs: VendorDcRequest[]): VendorDcRequest[] => {
+              if (reqs.length === 0) return [];
+              const ops = Array.from(new Set(reqs.map((r) => normMatchText(r.operationName)).filter(Boolean)));
+              if (lineOpNorm) {
+                return reqs.filter((r) => normMatchText(r.operationName) === lineOpNorm);
+              }
+              if (ops.length > 1) {
+                throw new ConflictException({
+                  code: 'OPERATION_SELECTION_REQUIRED',
+                  message: `Multiple pending requests for "${baseName}" differ by operation. Please select which operation this DC is for.`,
+                  candidates: reqs.map((r) => ({
+                    requestId: r.requestId,
+                    scNumber: r.scNumber,
+                    productName: r.productName,
+                    operationName: r.operationName,
+                    vendorId: r.vendorId,
+                    vendorName: r.vendor?.name ?? '',
+                    pendingQty: getRemainingPendingForReq(r),
+                  })),
+                });
+              }
+              return reqs;
+            };
+
+            const opFilteredBaseReqs = filterReqsByOp(baseMatchedReqs);
+            const hmReqs = opFilteredBaseReqs.filter(
               (r) => extractGradeTag(r.productName) === 'HM',
             );
-            const lmReqs = baseMatchedReqs.filter(
+            const lmReqs = opFilteredBaseReqs.filter(
               (r) => extractGradeTag(r.productName) === 'LM',
             );
-
-            const hmPendingTotal = Math.floor(
-              roundDcQty(hmReqs.reduce((s, r) => s + getRemainingPendingForReq(r), 0)),
-            );
-            const lmPendingTotal = Math.floor(
-              roundDcQty(lmReqs.reduce((s, r) => s + getRemainingPendingForReq(r), 0)),
-            );
-
-            // Fill pending requests first (fair half first, then leftover fills remaining pending, HM before LM)
-            const half = Math.floor(intTotal / 2);
-            let hmBudget = Math.min(hmPendingTotal, half);
-            let lmBudget = Math.min(lmPendingTotal, half);
-            let rem = intTotal - hmBudget - lmBudget;
-
-            if (rem > 0 && hmPendingTotal > hmBudget) {
-              const add = Math.min(rem, hmPendingTotal - hmBudget);
-              hmBudget += add;
-              rem -= add;
-            }
-            if (rem > 0 && lmPendingTotal > lmBudget) {
-              const add = Math.min(rem, lmPendingTotal - lmBudget);
-              lmBudget += add;
-              rem -= add;
-            }
-
-            // Distribute remaining unlinked pieces equally; odd piece goes to HM
-            if (rem > 0) {
-              if (hmBudget < lmBudget) {
-                const bal = Math.min(rem, lmBudget - hmBudget);
-                hmBudget += bal;
-                rem -= bal;
-              } else if (lmBudget < hmBudget) {
-                const bal = Math.min(rem, hmBudget - lmBudget);
-                lmBudget += bal;
-                rem -= bal;
-              }
-              hmBudget += Math.ceil(rem / 2);
-              lmBudget += Math.floor(rem / 2);
-            }
 
             const parts: Array<{ partName: string; qty: number; linkedReq: VendorDcRequest | null }> = [
               ...allocateOldestFirst(`${baseName} HM`, hmReqs, hmBudget),
@@ -780,8 +838,10 @@ export class DeliveryChallanService {
             expandedSetPartsByItemIndex.set(itemIndex, parts);
           } else if (vendorReqEnabled && v2Enabled && targetScId && sc && candidateReqs.length > 0) {
             // Normal auto-link (non-set item OR guarded set item with no HM/LM on pending request):
-            // Fill oldest matching request first; any extra qty is saved as an unlinked row.
-            const matching = candidateReqs
+            // Match SC + exact product (HM/LM) + operation, oldest first, any vendor.
+            // If pending requests differ by operation and no operation was specified, ask which one.
+            // Excess quantity stays as a separate unlinked line.
+            const productMatching = candidateReqs
               .filter((r) => getRemainingPendingForReq(r) > 0.0001)
               .filter((r) =>
                 hasUnSplitPendingReq
@@ -789,24 +849,54 @@ export class DeliveryChallanService {
                   : productsMatchForAutoLink(partName, r.productName),
               );
 
-            if (matching.length > 0) {
-              const itemQty = roundDcQty(Number(itemDto.quantityDispatched ?? 0));
-              const parts = allocateOldestFirst(partName || baseName, matching, itemQty);
-              if (parts.length === 1 && parts[0].linkedReq) {
-                autoLinkedByItemIndex.set(itemIndex, parts[0].linkedReq);
-              } else if (parts.length > 1 || (parts.length === 1 && parts[0].linkedReq)) {
-                expandedSetPartsByItemIndex.set(itemIndex, parts);
+            if (productMatching.length > 0) {
+              const lineOpNorm = normMatchText(itemDto.processName || '');
+              const distinctOps = Array.from(
+                new Set(productMatching.map((r) => normMatchText(r.operationName)).filter(Boolean)),
+              );
+              let matching: VendorDcRequest[] = [];
+              if (lineOpNorm) {
+                matching = productMatching.filter(
+                  (r) => normMatchText(r.operationName) === lineOpNorm,
+                );
+              } else if (distinctOps.length > 1) {
+                throw new ConflictException({
+                  code: 'OPERATION_SELECTION_REQUIRED',
+                  message: `Multiple pending requests for "${partName || baseName}" differ by operation. Please select which operation this DC is for.`,
+                  candidates: productMatching.map((r) => ({
+                    requestId: r.requestId,
+                    scNumber: r.scNumber,
+                    productName: r.productName,
+                    operationName: r.operationName,
+                    vendorId: r.vendorId,
+                    vendorName: r.vendor?.name ?? '',
+                    pendingQty: getRemainingPendingForReq(r),
+                  })),
+                });
+              } else {
+                matching = productMatching;
+              }
+
+              if (matching.length > 0) {
+                const itemQty = roundDcQty(Number(itemDto.quantityDispatched ?? 0));
+                const parts = allocateOldestFirst(partName || baseName, matching, itemQty);
+                if (parts.length === 1 && parts[0].linkedReq) {
+                  autoLinkedByItemIndex.set(itemIndex, parts[0].linkedReq);
+                } else if (parts.length > 1 || (parts.length === 1 && parts[0].linkedReq)) {
+                  expandedSetPartsByItemIndex.set(itemIndex, parts);
+                }
               }
             }
           }
         }
 
+        const lockScProdKey = `${targetScId || ''}|${normMatchText(itemDto.partName || itemDto.productId || '')}`;
         lockItems.push({
           scId: targetScId,
           productId: lockProductId,
           partName,
           partNumber,
-          allowSameDcCombine: Boolean(itemDto.requestId),
+          allowSameDcCombine: Boolean(itemDto.requestId) || multiOpKeys.has(lockScProdKey),
           requestedQty: Number(itemDto.quantityDispatched ?? 0),
         });
       }
@@ -980,6 +1070,18 @@ export class DeliveryChallanService {
           continue;
         }
 
+        const scProdKey = `${targetScId || ''}|${normMatchText(itemDto.partName || itemDto.productId || '')}`;
+        const effectiveLineProcessName =
+          itemDto.processName ||
+          linkedRequest?.operationName ||
+          resolvedProcessName ||
+          null;
+        const effectiveDescription =
+          itemDto.description?.trim() ||
+          (multiOpKeys.has(scProdKey) && effectiveLineProcessName
+            ? effectiveLineProcessName
+            : null);
+
         // Create DC item
         const dcItem = queryRunner.manager.create(DeliveryChallanItem, {
           challanId: savedChallan.id,
@@ -987,13 +1089,9 @@ export class DeliveryChallanService {
           binId: itemDto.binId ?? null,
           scId: targetScId ?? null,
           processId: (itemDto.processId || headerProcessId) ?? null,
-          processName:
-            itemDto.processName ||
-            linkedRequest?.operationName ||
-            resolvedProcessName ||
-            null,
+          processName: effectiveLineProcessName,
           batchNumber: itemDto.batchNumber ?? null,
-          description: itemDto.description ?? null,
+          description: effectiveDescription,
           partNumber: partNumber ?? null,
           partName: partName ?? null,
           quantityDispatched: quantityToDispatch,
@@ -2859,6 +2957,8 @@ export class DeliveryChallanService {
           description: matchingItem?.description || (rw.qcRemarks ? `QC Defect: ${rw.qcRemarks}` : undefined) || undefined,
         };
       });
+      // Collapse HM/LM set lines into one display line (no HM/LM, total qty) on rework prints too
+      lineItems = collapseSetDisplayLines(lineItems);
     } else {
       lineItems = enrichedItems.map((item: any) => {
         const dispatched = Number(item.quantityDispatched ?? 0);
