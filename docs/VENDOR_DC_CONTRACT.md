@@ -17,7 +17,7 @@ When `VENDOR_DC_V2_ENABLED=false`, Production omits all V2 fields (`qcMode`, `re
 
 Creates (idempotently by `requestId`) a pending vendor DC request in RM.
 
-### Request Body
+### Create Request Body
 
 - Required: `requestId` (UUID, idempotency key), `vendorId` (UUID), `scNumber`, `productName`, `operationName`, `quantity`, `verificationMode` (`"SINGLE" | "DUAL"`, compatibility only).
 - Optional: `rmScId` (UUID | null), `poNumber` (string | null), `setHalf` (`"HM" | "LM" | null`), `notes` (string | null).
@@ -37,7 +37,7 @@ Creates (idempotently by `requestId`) a pending vendor DC request in RM.
 Returns the request, **all linked DC lines** (`dcLines[]`), and remaining **`pendingQty`**.  
 All existing fields are kept unchanged. `status` is `"DC_RAISED"` once **any** line exists (`dcLines.length > 0`).
 
-### Response (`200 OK`)
+### Request Details Response (`200 OK`)
 
 ```json
 {
@@ -137,7 +137,7 @@ Notes:
 
 Submits a Production QC verdict for a linked DC line (including new-vendor rework DCs linked via `dc_rework_items`).
 
-### Request Body
+### Verdict Request Body
 
 ```json
 {
@@ -167,7 +167,7 @@ Submits a Production QC verdict for a linked DC line (including new-vendor rewor
 - All rework DCs of `PRODUCTION`-QC items (including new-vendor rework DCs) block manual RM QC (`409`).
 - On `409 CONFLICT`, Production stops retrying and surfaces the conflict to Admin.
 
-### Response (`200 OK`)
+### Verdict Response (`200 OK`)
 
 ```json
 {
@@ -183,7 +183,7 @@ Submits a Production QC verdict for a linked DC line (including new-vendor rewor
 }
 ```
 
-### Notable Errors
+### Verdict Notable Errors
 
 - `409 DC_ITEM_ID_REQUIRED` — request has multiple linked DC lines and `dcItemId` was omitted.
 - `409 DC_ITEM_NOT_FOUND` — `dcItemId` is not linked to `requestId`.
@@ -198,7 +198,7 @@ Submits a Production QC verdict for a linked DC line (including new-vendor rewor
 Links an existing **unlinked** Type 1 (`PRODUCTION_PROCESS_OUTWARD`) DC line to a Production request.  
 Guard: `x-integration-key` + `INTEGRATION_VENDOR_REQUEST_ENABLED=true`.
 
-### Request Body
+### Link Request Body
 
 ```json
 {
@@ -216,11 +216,11 @@ Guard: `x-integration-key` + `INTEGRATION_VENDOR_REQUEST_ENABLED=true`.
 - DC line quantity must not exceed `pendingQty`. Different vendors **are allowed** and reported via `dcLines[]`.
 - Sets `status = "DC_RAISED"` and preserves first linked DC in legacy scalar fields (`dcId`, `dcItemId`, `dcNumber`, `dcRaisedAt`).
 
-### Response (`200 OK`)
+### Link Response (`200 OK`)
 
 Returns the full `GET /api/integration/vendor-dc-requests/:requestId` payload (including updated `pendingQty` and `dcLines[]`).
 
-### Notable Errors
+### Link Notable Errors
 
 - `404 REQUEST_NOT_FOUND` / `404 DC_ITEM_NOT_FOUND`
 - `409 REQUEST_CANCELLED` / `409 DC_ITEM_ALREADY_LINKED` / `409 SC_MISMATCH` / `409 HM_LM_MISMATCH`
