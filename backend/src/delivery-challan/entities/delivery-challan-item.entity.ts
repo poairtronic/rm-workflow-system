@@ -138,6 +138,21 @@ export class DeliveryChallanItem {
   @Column({ name: 'request_id', type: 'uuid', nullable: true })
   requestId?: string | null;
 
+  @Column({ name: 'admin_closed', type: 'boolean', default: false })
+  adminClosed!: boolean;
+
+  @Column({ name: 'admin_closed_qty', type: 'numeric', precision: 12, scale: 3, nullable: true })
+  adminClosedQty?: number | null;
+
+  @Column({ name: 'admin_closed_at', type: 'timestamptz', nullable: true })
+  adminClosedAt?: Date | null;
+
+  @Column({ name: 'admin_closed_by', type: 'uuid', nullable: true })
+  adminClosedBy?: string | null;
+
+  @Column({ name: 'admin_close_reason', type: 'text', nullable: true })
+  adminCloseReason?: string | null;
+
   @ManyToOne(() => Bin, { nullable: true })
   @JoinColumn({ name: 'return_target_bin_id' })
   returnTargetBin?: Relation<Bin> | null;

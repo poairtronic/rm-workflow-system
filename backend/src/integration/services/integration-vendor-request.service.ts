@@ -202,6 +202,11 @@ export interface DcLineSummary {
   qcPassedQty: number;
   qcRejectedQty: number;
   dcLineClosed?: boolean;
+  adminClosed: boolean;
+  adminClosedQty: number | null;
+  adminClosedAt: string | null;
+  adminClosedBy: string | null;
+  adminCloseReason: string | null;
 }
 
 export interface VendorDcRequestResponse {
@@ -1197,6 +1202,16 @@ export class IntegrationVendorRequestService {
           qcPendingQty: linePending,
           qcPassedQty: linePassed,
           qcRejectedQty: lineRejected,
+          adminClosed: Boolean(it.adminClosed),
+          adminClosedQty:
+            it.adminClosedQty !== null && it.adminClosedQty !== undefined
+              ? this.roundQty(Number(it.adminClosedQty))
+              : null,
+          adminClosedAt: it.adminClosedAt
+            ? new Date(it.adminClosedAt).toISOString()
+            : null,
+          adminClosedBy: it.adminClosedBy ?? null,
+          adminCloseReason: it.adminCloseReason ?? null,
         };
       });
 

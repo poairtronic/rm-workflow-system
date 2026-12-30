@@ -9,6 +9,7 @@ import { QcInspectDeliveryChallanDto } from './dto/qc-inspect-delivery-challan.d
 import { ReworkReDispatchDto } from './dto/rework-re-dispatch.dto.js';
 import { CreateSplDcDto } from './dto/create-spl-dc.dto.js';
 import { LockCheckDto } from './dto/lock-check.dto.js';
+import { CloseDeliveryChallanDto } from './dto/close-delivery-challan.dto.js';
 import { DeliveryChallanType, DeliveryChallanStatus } from './entities/delivery-challan.entity.js';
 import { UserRole } from '../auth/enums/role.enum.js';
 
@@ -259,9 +260,11 @@ export class DeliveryChallanController {
   async closeChallan(
     @Param('id', ParseUUIDPipe) id: string,
     @Request() req: any,
+    @Body() dto?: CloseDeliveryChallanDto,
   ) {
     const userId = req.user.userId;
-    return this.deliveryChallanService.closeChallan(id, userId);
+    const reason = dto?.closureNotes ?? dto?.reason;
+    return this.deliveryChallanService.closeChallan(id, userId, reason);
   }
 
   @Delete(':id')

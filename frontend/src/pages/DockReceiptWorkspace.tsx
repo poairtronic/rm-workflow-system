@@ -315,14 +315,24 @@ export function DockReceiptWorkspace() {
     }
   });
 
+  const selectedDcHasProductionLines = Boolean(
+    selectedDc?.items?.some((item: any) => Boolean(item?.requestId)),
+  );
+
   const closeDcMutation = useMutation({
     mutationFn: () => {
       if (!selectedDc) throw new Error('No DC selected');
-      return deliveryChallanApi.close(selectedDc.id, { closureNotes });
+      return deliveryChallanApi.close(selectedDc.id, { closureNotes: closureNotes.trim() });
     },
-    onSuccess: () => {
+    onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['delivery-challans'] });
-      toast.success(`Delivery Challan ${selectedDc?.challanNumber || selectedDc?.dcNumber} permanently closed.`);
+      if (res?.status === 'PARTIALLY_RETURNED') {
+        toast.success(
+          `Admin Closure recorded for ${selectedDc?.challanNumber || selectedDc?.dcNumber}. DC stays open for remaining inward.`,
+        );
+      } else {
+        toast.success(`Delivery Challan ${selectedDc?.challanNumber || selectedDc?.dcNumber} permanently closed.`);
+      }
       setSelectedDc(null);
       setActiveDcView('RECONCILE');
       setClosureNotes('');
@@ -333,7 +343,7 @@ export function DockReceiptWorkspace() {
       if (status === 403) {
         toast.error('Unauthorized closure attempt', { style: { background: '#FEF2F2', color: '#B91C1C' } });
       } else {
-        toast.error('Failed to close Delivery Challan');
+        toast.error(extractErrorMessage(error, 'Failed to close Delivery Challan'));
       }
     }
   });
@@ -652,9 +662,13 @@ export function DockReceiptWorkspace() {
             <div className="bg-amber-50 border-b border-amber-200 p-4 flex gap-3">
               <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
               <div>
-                <p className="text-sm font-semibold text-amber-800">Immutable Ledger Action</p>
+                <p className="text-sm font-semibold text-amber-800">
+                  {selectedDcHasProductionLines ? 'Production-Linked Admin Closure' : 'Immutable Ledger Action'}
+                </p>
                 <p className="text-xs text-amber-700 mt-0.5">
-                  Closing this challan is a permanent action. All variances will be locked, and no further returns or scrap allocations can be made against DC #{selectedDc.challanNumber || selectedDc.dcNumber}.
+                  {selectedDcHasProductionLines
+                    ? 'A reason is required. Only inwarded pieces are passed (PRODUCTION lines keep QC Pending for Production verdicts; RM lines pass inwarded QC Pending and leave rejected on Rework). This DC stays open while any line still has quantity left to inward.'
+                    : `Closing this challan is a permanent action. All variances will be locked, and no further returns or scrap allocations can be made against DC #${selectedDc.challanNumber || selectedDc.dcNumber}.`}
                 </p>
               </div>
             </div>
@@ -662,12 +676,17 @@ export function DockReceiptWorkspace() {
             <div className="p-6 space-y-6">
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                  Closure Notes / Variance Justification
+                  Closure Notes / Variance Justification{' '}
+                  {selectedDcHasProductionLines && <span className="text-rose-600">*</span>}
                 </label>
                 <textarea
                   value={closureNotes}
                   onChange={(e) => setClosureNotes(e.target.value)}
-                  placeholder="Enter final remarks or justification for closing this challan..."
+                  placeholder={
+                    selectedDcHasProductionLines
+                      ? 'Enter required reason for Admin Closure...'
+                      : 'Enter final remarks or justification for closing this challan...'
+                  }
                   rows={3}
                   className="w-full p-3.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary shadow-sm resize-none"
                 />
@@ -700,7 +719,11 @@ export function DockReceiptWorkspace() {
               <button
                 type="button"
                 onClick={() => closeDcMutation.mutate()}
-                disabled={!isClosureConfirmed || closeDcMutation.isPending}
+                disabled={
+                  !isClosureConfirmed ||
+                  (selectedDcHasProductionLines && !closureNotes.trim()) ||
+                  closeDcMutation.isPending
+                }
                 className="inline-flex items-center justify-center gap-2 px-6 py-2 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {closeDcMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}

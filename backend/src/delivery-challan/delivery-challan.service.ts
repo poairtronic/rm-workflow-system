@@ -4156,9 +4156,14 @@ export class DeliveryChallanService {
     }
   }
 
-  async closeChallan(challanId: string, userId: string): Promise<DeliveryChallan> {
+  async closeChallan(
+    challanId: string,
+    userId: string,
+    reason?: string | null,
+  ): Promise<DeliveryChallan> {
     const challan = await this.challanRepo.findOne({
       where: { id: challanId },
+      relations: { items: true },
     });
 
     if (!challan) {
@@ -4173,12 +4178,150 @@ export class DeliveryChallanService {
       throw new BadRequestException('Cannot close an OPEN challan. It must be dispatched first.');
     }
 
-    challan.status = DeliveryChallanStatus.CLOSED;
-    // We could track closedBy if there was a field, but currently we just set status to CLOSED.
-    const saved = await this.challanRepo.save(challan);
-    // Fire-and-forget DC_CLOSED notification
-    this.fireNotification('DC_CLOSED', saved, userId);
-    return saved;
+    const items = challan.items ?? [];
+    const linkedItems = items.filter((it) => Boolean(it.requestId));
+
+    // Type 2, Type 3, and pure unlinked Type 1 DCs behave 100% as today
+    if (linkedItems.length === 0) {
+      challan.status = DeliveryChallanStatus.CLOSED;
+      const saved = await this.challanRepo.save(challan);
+      this.fireNotification('DC_CLOSED', saved, userId);
+      return saved;
+    }
+
+    // Production-linked DC (pure or mixed): require a non-blank reason
+    const trimmedReason = String(reason ?? '').trim();
+    if (!trimmedReason) {
+      throw new BadRequestException({
+        code: 'ADMIN_CLOSE_REASON_REQUIRED',
+        message: 'A reason is required for Admin Closure on Production-linked DC lines.',
+      });
+    }
+
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    let savedChallan: DeliveryChallan;
+    let notificationEvent: 'DC_CLOSED' | 'DC_PARTIALLY_RETURNED';
+
+    try {
+      const lockedChallan = await queryRunner.manager.findOne(DeliveryChallan, {
+        where: { id: challanId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!lockedChallan) {
+        throw new NotFoundException('Delivery Challan not found');
+      }
+      if (lockedChallan.status === DeliveryChallanStatus.CLOSED) {
+        throw new BadRequestException('Challan is already closed');
+      }
+
+      const lockedItems = await queryRunner.manager.find(DeliveryChallanItem, {
+        where: { challanId: lockedChallan.id },
+      });
+      const lockedLinkedItems = lockedItems.filter((it) => Boolean(it.requestId));
+      const requestIds = Array.from(
+        new Set(lockedLinkedItems.map((it) => it.requestId!).filter(Boolean)),
+      );
+      const reqRows =
+        requestIds.length > 0
+          ? await queryRunner.manager.getRepository(VendorDcRequest).find({
+              where: { requestId: In(requestIds) },
+            })
+          : [];
+      const reqMap = new Map(reqRows.map((r) => [r.requestId, r]));
+
+      const itemRepo = queryRunner.manager.getRepository(DeliveryChallanItem);
+      const movementRepo = queryRunner.manager.getRepository(DcMovement);
+      const qcLogRepo = queryRunner.manager.getRepository(DcQcInspection);
+      const now = new Date();
+
+      for (const item of lockedLinkedItems) {
+        const req = item.requestId ? reqMap.get(item.requestId) : undefined;
+        const isProductionMode = req?.qcMode === VendorDcQcMode.PRODUCTION;
+        const inwardedQty = roundDcQty(Number(item.actualReceivedQty ?? 0));
+
+        // Record cumulative Admin Closure metadata on Production-linked lines only
+        item.adminClosed = true;
+        item.adminClosedQty = inwardedQty;
+        item.adminClosedAt = now;
+        item.adminClosedBy = userId;
+        item.adminCloseReason = trimmedReason;
+
+        if (!isProductionMode) {
+          // RM mode: pass only inwarded QC-pending quantity; rejected stays on Rework
+          const pendingToPass = roundDcQty(Number(item.qcPendingQty ?? 0));
+          if (pendingToPass > 0.0001) {
+            item.qcPendingQty = 0;
+            item.qcPassedQty = roundDcQty(Number(item.qcPassedQty ?? 0) + pendingToPass);
+            item.quantityReturned = roundDcQty(
+              Number(item.qcPassedQty ?? 0) + Number(item.qcRejectedQty ?? 0),
+            );
+
+            const movement = await movementRepo.findOne({
+              where: { challanId: lockedChallan.id, challanItemId: item.id },
+            });
+            if (movement) {
+              movement.returnedQty = Number(movement.returnedQty || 0) + pendingToPass;
+              const totalDispatched = Number(movement.dispatchedQty);
+              movement.status =
+                Number(movement.returnedQty) >= totalDispatched
+                  ? DcMovementStatus.RETURNED
+                  : DcMovementStatus.PARTIALLY_RETURNED;
+              movement.updatedAt = now;
+              await movementRepo.save(movement);
+            }
+
+            const inspectionLog = qcLogRepo.create({
+              challanId: lockedChallan.id,
+              challanItemId: item.id,
+              batchReceivedQty: pendingToPass,
+              passedQty: pendingToPass,
+              rejectedQty: 0,
+              actualInwardQty: null,
+              remarks: `Admin Closure: ${trimmedReason}`,
+              inspectedById: userId,
+              inspectedAt: now,
+            });
+            await queryRunner.manager.save(inspectionLog);
+          }
+        }
+        // PRODUCTION mode: do NOT change qcPendingQty; Production sends PASS verdicts
+
+        await itemRepo.save(item);
+      }
+
+      // Option 3: Keep DC open while ANY line (linked or unlinked) has qty left to inward.
+      // Once no line has qty left to inward, close DC as today.
+      const anyLineHasQtyLeft = lockedItems.some(
+        (it) =>
+          roundDcQty(Number(it.actualReceivedQty ?? 0)) <
+          roundDcQty(Number(it.quantityDispatched ?? 0)) - 0.0001,
+      );
+
+      lockedChallan.status = anyLineHasQtyLeft
+        ? DeliveryChallanStatus.PARTIALLY_RETURNED
+        : DeliveryChallanStatus.CLOSED;
+      lockedChallan.verificationRemarks = trimmedReason;
+      lockedChallan.items = lockedItems;
+
+      savedChallan = await queryRunner.manager.save(lockedChallan);
+      notificationEvent =
+        savedChallan.status === DeliveryChallanStatus.CLOSED
+          ? 'DC_CLOSED'
+          : 'DC_PARTIALLY_RETURNED';
+
+      await queryRunner.commitTransaction();
+    } catch (error) {
+      await queryRunner.rollbackTransaction();
+      throw error;
+    } finally {
+      await queryRunner.release();
+    }
+
+    this.fireNotification(notificationEvent, savedChallan, userId);
+    return savedChallan;
   }
 
   /**

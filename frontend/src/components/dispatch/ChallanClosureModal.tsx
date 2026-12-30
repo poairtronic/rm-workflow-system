@@ -17,14 +17,25 @@ export function ChallanClosureModal({ dc, isOpen, onClose, onSuccess }: ChallanC
   const [isConfirmed, setIsConfirmed] = useState(false);
   const [closureNotes, setClosureNotes] = useState('');
 
+  const hasProductionLinkedLines = Boolean(
+    dc?.items?.some((item: any) => Boolean(item?.requestId)),
+  );
+  const requiresReason = hasProductionLinkedLines;
+
   const closeDcMutation = useMutation({
     mutationFn: () => {
       if (!dc) throw new Error('No DC selected');
-      return deliveryChallanApi.close(dc.id, { closureNotes });
+      return deliveryChallanApi.close(dc.id, { closureNotes: closureNotes.trim() });
     },
-    onSuccess: () => {
+    onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['delivery-challans'] });
-      toast.success(`Delivery Challan ${dc?.dcNumber} permanently closed.`);
+      if (res?.status === 'PARTIALLY_RETURNED') {
+        toast.success(
+          `Admin Closure recorded on Production-linked line(s). DC ${dc?.dcNumber || dc?.challanNumber || ''} remains open for remaining inward.`,
+        );
+      } else {
+        toast.success(`Delivery Challan ${dc?.dcNumber || dc?.challanNumber || ''} permanently closed.`);
+      }
       onSuccess();
     },
     onError: (error: any) => {
@@ -32,7 +43,8 @@ export function ChallanClosureModal({ dc, isOpen, onClose, onSuccess }: ChallanC
       if (status === 403) {
         toast.error('Unauthorized closure attempt', { style: { background: '#FEF2F2', color: '#B91C1C' } });
       } else {
-        toast.error('Failed to close Delivery Challan');
+        const msg = error.response?.data?.message;
+        toast.error(Array.isArray(msg) ? msg.join(', ') : msg || 'Failed to close Delivery Challan');
       }
     }
   });
@@ -66,8 +78,14 @@ export function ChallanClosureModal({ dc, isOpen, onClose, onSuccess }: ChallanC
         <div className="bg-amber-50 border-b border-amber-100 p-4 flex gap-3">
           <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0" />
           <div>
-            <p className="text-sm font-medium text-amber-800">Immutable Ledger Action</p>
-            <p className="text-xs text-amber-700 mt-0.5">Closing this challan is a permanent action. All variances will be locked, and no further returns or scrap allocations can be made against DC #{dc.dcNumber}.</p>
+            <p className="text-sm font-medium text-amber-800">
+              {hasProductionLinkedLines ? 'Production-Linked Admin Closure' : 'Immutable Ledger Action'}
+            </p>
+            <p className="text-xs text-amber-700 mt-0.5">
+              {hasProductionLinkedLines
+                ? 'A reason is required. Only inwarded pieces are passed (PRODUCTION lines keep QC Pending for Production verdicts; RM lines pass inwarded QC Pending and leave rejected on Rework). This DC stays open while any line still has quantity left to inward.'
+                : `Closing this challan is a permanent action. All variances will be locked, and no further returns or scrap allocations can be made against DC #${dc.dcNumber}.`}
+            </p>
           </div>
         </div>
 
@@ -75,12 +93,12 @@ export function ChallanClosureModal({ dc, isOpen, onClose, onSuccess }: ChallanC
         <div className="p-6">
           <div className="mb-6">
             <label className="block text-sm font-medium text-slate-700 mb-1">
-              Closure Notes / Variance Justification
+              Closure Notes / Variance Justification {requiresReason && <span className="text-rose-600">*</span>}
             </label>
             <textarea
               value={closureNotes}
               onChange={(e) => setClosureNotes(e.target.value)}
-              placeholder="Enter final remarks..."
+              placeholder={requiresReason ? 'Enter required reason for Admin Closure...' : 'Enter final remarks...'}
               rows={3}
               className="w-full p-3.5 rounded-lg bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent resize-none"
             />
@@ -114,7 +132,7 @@ export function ChallanClosureModal({ dc, isOpen, onClose, onSuccess }: ChallanC
           <button
             type="button"
             onClick={() => { if (closeDcMutation.isPending) return; closeDcMutation.mutate(); }}
-            disabled={!isConfirmed || closeDcMutation.isPending}
+            disabled={!isConfirmed || (requiresReason && !closureNotes.trim()) || closeDcMutation.isPending}
             className="inline-flex items-center justify-center gap-2 px-6 h-10 bg-slate-900 text-white text-sm font-medium rounded-lg hover:bg-slate-800 transition-colors focus:outline-none focus:ring-2 focus:ring-slate-700 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {closeDcMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
