@@ -47,6 +47,8 @@ export interface DcReworkItemDto {
   sourceDcId: string;
   sourceDcNumber: string;
   sourceDcItemId?: string | null;
+  requestId?: string | null;
+  qcMode?: 'RM' | 'BOTH' | 'PRODUCTION' | null;
   dcType: string;
   scId?: string | null;
   scNumber?: string | null;

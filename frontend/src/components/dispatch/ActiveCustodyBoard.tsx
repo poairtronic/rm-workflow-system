@@ -186,7 +186,9 @@ export function ActiveCustodyBoard({
 
   const activeReworkCount = useMemo(() => {
     return (reworkItems as any[]).filter(
-      (r) => r.reworkStatus !== 'RE_DISPATCHED'
+      (r) =>
+        r.reworkStatus !== 'RE_DISPATCHED' &&
+        r.reworkStatus !== 'CLOSED_NO_REWORK',
     ).length;
   }, [reworkItems]);
 

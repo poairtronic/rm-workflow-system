@@ -178,11 +178,13 @@ export interface ReworkCycleResponse {
 export interface QcVerdictResponse {
   verdictId: string;
   requestId: string;
+  dcItemId: string | null;
   action?: string | null;
   qcPendingQty: number;
   qcPassedQty: number;
   qcRejectedQty: number;
   dcStatus: string;
+  dcLineClosed: boolean | null;
 }
 
 export interface DcLineSummary {
@@ -195,9 +197,11 @@ export interface DcLineSummary {
   quantity: number;
   dcStatus: string;
   returnedQty: number;
+  actualReceivedQty: number;
   qcPendingQty: number;
   qcPassedQty: number;
   qcRejectedQty: number;
+  dcLineClosed?: boolean;
 }
 
 export interface VendorDcRequestResponse {
@@ -618,7 +622,12 @@ export class IntegrationVendorRequestService {
           existingVerdict,
           this.buildIncomingVerdictPayload(requestId, dto, passedQty, rejectedQty, normalizedRemarks),
         );
-        response = this.toVerdictResponse(existingVerdict);
+        const replayLineClosed = await this.computeLineClosedForItem(
+          queryRunner.manager,
+          request,
+          existingVerdict.challanItemId ?? null,
+        );
+        response = this.toVerdictResponse(existingVerdict, replayLineClosed);
         await queryRunner.commitTransaction();
         return response;
       }
@@ -809,7 +818,13 @@ export class IntegrationVendorRequestService {
 
       committedChallan = inspectResult.challan;
       notificationEvent = inspectResult.notificationEvent;
-      response = this.toVerdictResponse(verdictEntity);
+      const committedLineClosed = await this.computeLineClosedForItem(
+        queryRunner.manager,
+        request,
+        targetDcItemId,
+        updatedItem,
+      );
+      response = this.toVerdictResponse(verdictEntity, committedLineClosed);
 
       await queryRunner.commitTransaction();
     } catch (err: any) {
@@ -824,7 +839,11 @@ export class IntegrationVendorRequestService {
             raced,
             this.buildIncomingVerdictPayload(requestId, dto, passedQty, rejectedQty, normalizedRemarks),
           );
-          return this.toVerdictResponse(raced);
+          const racedReq = await this.requestRepo.findOne({ where: { requestId } });
+          const racedLineClosed = racedReq
+            ? await this.computeLineClosedForItem(this.dataSource, racedReq, raced.challanItemId ?? null)
+            : null;
+          return this.toVerdictResponse(raced, racedLineClosed);
         }
       }
       throw err;
@@ -957,16 +976,149 @@ export class IntegrationVendorRequestService {
     }
   }
 
-  private toVerdictResponse(v: VendorDcQcVerdict): QcVerdictResponse {
+  private toVerdictResponse(
+    v: VendorDcQcVerdict,
+    dcLineClosed: boolean | null = null,
+  ): QcVerdictResponse {
     return {
       verdictId: v.verdictId,
       requestId: v.requestId,
+      dcItemId: v.challanItemId ?? null,
       ...(v.action ? { action: v.action } : {}),
       qcPendingQty: this.roundQty(Number(v.resultQcPendingQty)),
       qcPassedQty: this.roundQty(Number(v.resultQcPassedQty)),
       qcRejectedQty: this.roundQty(Number(v.resultQcRejectedQty)),
       dcStatus: v.resultDcStatus,
+      dcLineClosed,
     };
+  }
+
+  private computeCycleMetrics(rw: DcReworkItem) {
+    const isDistinctReworkDc = Boolean(
+      rw.reworkDc && rw.reworkDcId && rw.reworkDcId !== rw.sourceDcId,
+    );
+    const rwItems = isDistinctReworkDc ? (rw.reworkDc?.items ?? []) : [];
+    const rwPending = isDistinctReworkDc
+      ? this.roundQty(rwItems.reduce((sum, it) => sum + Number(it.qcPendingQty ?? 0), 0))
+      : this.roundQty(Number(rw.cycleQcPendingQty ?? 0));
+    const rwPassed = isDistinctReworkDc
+      ? this.roundQty(rwItems.reduce((sum, it) => sum + Number(it.qcPassedQty ?? 0), 0))
+      : this.roundQty(Number(rw.cycleQcPassedQty ?? 0));
+    const rwRejected = isDistinctReworkDc
+      ? this.roundQty(rwItems.reduce((sum, it) => sum + Number(it.qcRejectedQty ?? 0), 0))
+      : this.roundQty(Number(rw.cycleQcRejectedQty ?? 0));
+    const rwTotalReturned = isDistinctReworkDc
+      ? this.roundQty(rwPending + rwPassed + rwRejected)
+      : this.roundQty(Number(rw.cycleReturnedQty ?? rwPending + rwPassed + rwRejected));
+    const cycleQty = this.roundQty(Number(rw.rejectedQty ?? 0));
+    return { rwPending, rwPassed, rwRejected, rwTotalReturned, cycleQty };
+  }
+
+  private deriveReworkCycleStatus(rw: DcReworkItem): {
+    cycleStatus: string;
+    rwPending: number;
+    rwPassed: number;
+    rwRejected: number;
+    rwTotalReturned: number;
+    cycleQty: number;
+  } {
+    const { rwPending, rwPassed, rwRejected, rwTotalReturned, cycleQty } =
+      this.computeCycleMetrics(rw);
+    let cycleStatus: string = rw.reworkStatus;
+    if (rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED) {
+      if (rwPending > 0.0001) {
+        cycleStatus = 'QC_PENDING';
+      } else if (rwPassed + rwRejected >= cycleQty - 0.0001 && cycleQty > 0) {
+        cycleStatus = rwRejected > 0.0001 ? 'FAILED_REWORK' : 'PASSED';
+      } else if (rwTotalReturned > 0.0001) {
+        cycleStatus = 'PARTIALLY_RETURNED';
+      }
+    }
+    return { cycleStatus, rwPending, rwPassed, rwRejected, rwTotalReturned, cycleQty };
+  }
+
+  /**
+   * Contract Section 7.2:
+   * dcLineClosed is true ONLY when ALL hold:
+   * 1. actualReceivedQty >= line.quantity (adminClosedQty never counts)
+   * 2. qcPendingQty === 0
+   * 3. Every rework cycle on that line is in { PASSED, MARKED_OKAY, CLOSED_NO_REWORK },
+   *    OR is FAILED_REWORK with a later chained cycle (parentReworkRef) that satisfies this rule.
+   */
+  private evaluateDcLineClosed(
+    lineQty: number,
+    actualReceivedQty: number,
+    qcPendingQty: number,
+    lineReworks: DcReworkItem[],
+  ): boolean {
+    if (actualReceivedQty < lineQty - 0.0001) return false;
+    if (qcPendingQty > 0.0001) return false;
+    if (lineReworks.length === 0) return true;
+
+    const statusByRw = new Map<DcReworkItem, string>();
+    const childrenByParentRef = new Map<string, DcReworkItem[]>();
+    for (const rw of lineReworks) {
+      statusByRw.set(rw, this.deriveReworkCycleStatus(rw).cycleStatus);
+      if (rw.parentReworkRef) {
+        const list = childrenByParentRef.get(rw.parentReworkRef) ?? [];
+        list.push(rw);
+        childrenByParentRef.set(rw.parentReworkRef, list);
+      }
+    }
+
+    const isCycleSettled = (rw: DcReworkItem, visited = new Set<DcReworkItem>()): boolean => {
+      if (visited.has(rw)) return false;
+      visited.add(rw);
+      const st = statusByRw.get(rw) ?? '';
+      if (st === 'PASSED' || st === 'MARKED_OKAY' || st === 'CLOSED_NO_REWORK') {
+        return true;
+      }
+      if (st === 'FAILED_REWORK' && rw.reworkRef) {
+        const children = childrenByParentRef.get(rw.reworkRef) ?? [];
+        return children.length > 0 && children.every((child) => isCycleSettled(child, visited));
+      }
+      return false;
+    };
+
+    return lineReworks.every((rw) => isCycleSettled(rw));
+  }
+
+  private async computeLineClosedForItem(
+    repoSource: { getRepository: DataSource['getRepository'] },
+    request: VendorDcRequest,
+    dcItemId: string | null,
+    itemSnapshot?: DeliveryChallanItem | null,
+  ): Promise<boolean | null> {
+    if (!request.qcMode || !dcItemId) return null;
+    if (typeof repoSource?.getRepository !== 'function') return null;
+
+    let item = itemSnapshot ?? null;
+    if (!item) {
+      const itemRepo = repoSource.getRepository(DeliveryChallanItem);
+      if (itemRepo && typeof itemRepo.findOne === 'function') {
+        item = await itemRepo.findOne({ where: { id: dcItemId } });
+      }
+    }
+    if (!item) return null;
+
+    let allReworks: DcReworkItem[] = [];
+    const rwRepo = repoSource.getRepository(DcReworkItem);
+    if (rwRepo && typeof rwRepo.find === 'function') {
+      allReworks = await rwRepo.find({
+        where: { requestId: request.requestId },
+        relations: { reworkDc: { vendor: true, items: true } },
+        order: { createdAt: 'ASC' },
+      });
+    }
+    const lineReworks = allReworks.filter(
+      (rw) => !rw.sourceDcItemId || rw.sourceDcItemId === dcItemId,
+    );
+    return this.evaluateDcLineClosed(
+      this.roundQty(Number(item.quantityDispatched ?? 0)),
+      this.roundQty(Number(item.actualReceivedQty ?? 0)),
+      this.roundQty(Number(item.qcPendingQty ?? 0)),
+      lineReworks,
+    );
   }
 
   private roundQty(n: number): number {
@@ -1041,6 +1193,7 @@ export class IntegrationVendorRequestService {
           quantity: this.roundQty(Number(it.quantityDispatched ?? 0)),
           dcStatus: it.challan.status,
           returnedQty: this.roundQty(linePending + linePassed + lineRejected),
+          actualReceivedQty: this.roundQty(Number(it.actualReceivedQty ?? 0)),
           qcPendingQty: linePending,
           qcPassedQty: linePassed,
           qcRejectedQty: lineRejected,
@@ -1141,43 +1294,11 @@ export class IntegrationVendorRequestService {
       order: { createdAt: 'ASC' },
     });
 
-    const computeCycleMetrics = (rw: DcReworkItem) => {
-      const isDistinctReworkDc = Boolean(
-        rw.reworkDc && rw.reworkDcId && rw.reworkDcId !== rw.sourceDcId,
-      );
-      const rwItems = isDistinctReworkDc ? (rw.reworkDc?.items ?? []) : [];
-      const rwPending = isDistinctReworkDc
-        ? this.roundQty(rwItems.reduce((sum, it) => sum + Number(it.qcPendingQty ?? 0), 0))
-        : this.roundQty(Number(rw.cycleQcPendingQty ?? 0));
-      const rwPassed = isDistinctReworkDc
-        ? this.roundQty(rwItems.reduce((sum, it) => sum + Number(it.qcPassedQty ?? 0), 0))
-        : this.roundQty(Number(rw.cycleQcPassedQty ?? 0));
-      const rwRejected = isDistinctReworkDc
-        ? this.roundQty(rwItems.reduce((sum, it) => sum + Number(it.qcRejectedQty ?? 0), 0))
-        : this.roundQty(Number(rw.cycleQcRejectedQty ?? 0));
-      const rwTotalReturned = isDistinctReworkDc
-        ? this.roundQty(rwPending + rwPassed + rwRejected)
-        : this.roundQty(Number(rw.cycleReturnedQty ?? rwPending + rwPassed + rwRejected));
-      const cycleQty = this.roundQty(Number(rw.rejectedQty ?? 0));
-      return { rwPending, rwPassed, rwRejected, rwTotalReturned, cycleQty };
-    };
-
     const reworkCycles: ReworkCycleResponse[] = reworkItems
       .filter((rw) => Boolean(rw.reworkRef))
       .map((rw) => {
-        const { rwPending, rwPassed, rwRejected, rwTotalReturned, cycleQty } =
-          computeCycleMetrics(rw);
-
-        let cycleStatus: string = rw.reworkStatus;
-        if (rw.reworkStatus === ReworkItemStatus.RE_DISPATCHED) {
-          if (rwPending > 0.0001) {
-            cycleStatus = 'QC_PENDING';
-          } else if (rwPassed + rwRejected >= cycleQty - 0.0001 && cycleQty > 0) {
-            cycleStatus = rwRejected > 0.0001 ? 'FAILED_REWORK' : 'PASSED';
-          } else if (rwTotalReturned > 0.0001) {
-            cycleStatus = 'PARTIALLY_RETURNED';
-          }
-        }
+        const { cycleStatus, rwPending, rwPassed, rwRejected, rwTotalReturned, cycleQty } =
+          this.deriveReworkCycleStatus(rw);
 
         const actualVendorId =
           rw.reworkDc?.vendorId ??
@@ -1216,31 +1337,30 @@ export class IntegrationVendorRequestService {
         };
       });
 
-    // Compute dcLineClosed per line item for V2 requests:
-    // A line is NOT closed just because its rework was re-dispatched!
-    // Each rework item is settled only when CLOSED_NO_REWORK or when its cycle returned & passed/rejected fully.
+    // Compute dcLineClosed per dcLines[] entry AND request summary per Contract Section 7.2
     let dcLineClosed: boolean | null = null;
     if (r.qcMode && hasDcItem) {
-      const targetQty = Number(r.quantity);
-      const accountedQty = (qcPassedQty ?? 0) + (qcRejectedQty ?? 0);
-      const allAccounted =
-        (qcPendingQty ?? 0) <= 0.0001 && accountedQty >= targetQty - 0.0001;
-      const isReworkSettled = (rw: DcReworkItem): boolean => {
-        if (rw.reworkStatus === ReworkItemStatus.CLOSED_NO_REWORK) {
-          return true;
+      if (dcLines.length > 0) {
+        for (const line of dcLines) {
+          const lineReworks = reworkItems.filter((rw) =>
+            rw.sourceDcItemId ? rw.sourceDcItemId === line.dcItemId : dcLines.length === 1,
+          );
+          line.dcLineClosed = this.evaluateDcLineClosed(
+            line.quantity,
+            line.actualReceivedQty,
+            line.qcPendingQty,
+            lineReworks,
+          );
         }
-        if (rw.reworkStatus !== ReworkItemStatus.RE_DISPATCHED) {
-          return false;
-        }
-        const { rwPending, rwPassed, rwRejected, cycleQty } = computeCycleMetrics(rw);
-        return (
-          rwPending <= 0.0001 &&
-          cycleQty > 0 &&
-          rwPassed + rwRejected >= cycleQty - 0.0001
+        dcLineClosed = pendingQty <= 0.0001 && dcLines.every((l) => l.dcLineClosed === true);
+      } else if (hasLegacyDcItem) {
+        dcLineClosed = this.evaluateDcLineClosed(
+          Number(r.quantity),
+          actualReceivedQty ?? 0,
+          qcPendingQty ?? 0,
+          reworkItems,
         );
-      };
-      const allReworksSettled = reworkItems.every(isReworkSettled);
-      dcLineClosed = allAccounted && allReworksSettled;
+      }
     }
 
     return {

@@ -260,7 +260,7 @@ export function ReworkQueueTable({ onSelectDc, challans }: ReworkQueueTableProps
 
                       {/* Actions */}
                       <td className="px-5 py-2 text-right">
-                        {item.reworkStatus === 'PENDING_ACK' && (
+                        {item.reworkStatus === 'PENDING_ACK' && item.qcMode !== 'PRODUCTION' && (
                           <button
                             type="button"
                             onClick={() => markOkayMutation.mutate(item.id)}
@@ -272,7 +272,8 @@ export function ReworkQueueTable({ onSelectDc, challans }: ReworkQueueTableProps
                           </button>
                         )}
 
-                        {item.reworkStatus === 'MARKED_OKAY' && (
+                        {((item.reworkStatus === 'PENDING_ACK' && item.qcMode === 'PRODUCTION') ||
+                          item.reworkStatus === 'MARKED_OKAY') && (
                           <button
                             type="button"
                             onClick={() => {

@@ -3832,7 +3832,7 @@ export class DeliveryChallanService {
    * Phase 23.2 — Rework Queue: Fetches all rejected items requiring rework or re-dispatch.
    */
   async getReworkItems(): Promise<DcReworkItem[]> {
-    return this.reworkRepo.find({
+    const items = await this.reworkRepo.find({
       relations: {
         sourceDc: { vendor: true },
         sc: { purchaseOrder: true },
@@ -3843,6 +3843,25 @@ export class DeliveryChallanService {
       },
       order: { createdAt: 'DESC' },
     });
+    const requestIds = Array.from(
+      new Set(items.map((rw) => rw.requestId).filter((rid): rid is string => Boolean(rid))),
+    );
+    if (requestIds.length > 0 && typeof this.dataSource?.getRepository === 'function') {
+      const reqRepo = this.dataSource.getRepository(VendorDcRequest);
+      if (reqRepo && typeof reqRepo.find === 'function') {
+        const reqs = await reqRepo.find({ where: { requestId: In(requestIds) } });
+        const reqMap = new Map(reqs.map((r) => [r.requestId, r]));
+        for (const rw of items) {
+          if (rw.requestId) {
+            const req = reqMap.get(rw.requestId);
+            if (req) {
+              (rw as any).qcMode = req.qcMode ?? null;
+            }
+          }
+        }
+      }
+    }
+    return items;
   }
 
   /**
@@ -3852,6 +3871,18 @@ export class DeliveryChallanService {
     const item = await this.reworkRepo.findOne({ where: { id: reworkId } });
     if (!item) {
       throw new NotFoundException(`Rework item ${reworkId} not found`);
+    }
+    if (item.requestId && typeof this.dataSource?.getRepository === 'function') {
+      const reqRepo = this.dataSource.getRepository(VendorDcRequest);
+      if (reqRepo && typeof reqRepo.findOne === 'function') {
+        const req = await reqRepo.findOne({ where: { requestId: item.requestId } });
+        if (req?.qcMode === VendorDcQcMode.PRODUCTION) {
+          throw new ConflictException({
+            code: 'PRODUCTION_MODE_MARK_OKAY_BLOCKED',
+            message: `Mark Okay is blocked for PRODUCTION-mode rework item ${reworkId}; Production already completed QC. Raise the rework DC directly.`,
+          });
+        }
+      }
     }
     if (item.reworkStatus !== ReworkItemStatus.PENDING_ACK) {
       throw new BadRequestException(`Rework item cannot be marked okay from status ${item.reworkStatus}`);
@@ -3886,7 +3917,19 @@ export class DeliveryChallanService {
       throw new BadRequestException(`Rework item ${reworkId} is already re-dispatched under DC ${item.reworkDcNumber}`);
     }
 
-    if (item.reworkStatus !== ReworkItemStatus.MARKED_OKAY) {
+    let isProductionModeRework = false;
+    if (item.requestId && typeof this.dataSource?.getRepository === 'function') {
+      const reqRepo = this.dataSource.getRepository(VendorDcRequest);
+      if (reqRepo && typeof reqRepo.findOne === 'function') {
+        const req = await reqRepo.findOne({ where: { requestId: item.requestId } });
+        isProductionModeRework = req?.qcMode === VendorDcQcMode.PRODUCTION;
+      }
+    }
+
+    if (
+      item.reworkStatus !== ReworkItemStatus.MARKED_OKAY &&
+      !(isProductionModeRework && item.reworkStatus === ReworkItemStatus.PENDING_ACK)
+    ) {
       throw new BadRequestException(
         'Item must be marked okay by QC before it can be re-dispatched'
       );
