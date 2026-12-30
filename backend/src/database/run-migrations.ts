@@ -23,6 +23,7 @@ import { AddReworkCycleCounters1795600000000 } from './migrations/1795600000000-
 import { ReplaceDciRequestIdUniqueIndex1795700000000 } from './migrations/1795700000000-ReplaceDciRequestIdUniqueIndex.js';
 import { AddReworkSuggestedVendorColumns1795800000000 } from './migrations/1795800000000-AddReworkSuggestedVendorColumns.js';
 import { AddAdminClosureColumnsToDeliveryChallanItems1795900000000 } from './migrations/1795900000000-AddAdminClosureColumnsToDeliveryChallanItems.js';
+import { AddClosureColumnsToDcReworkItems1796000000000 } from './migrations/1796000000000-AddClosureColumnsToDcReworkItems.js';
 
 try {
   dns.setServers(['8.8.8.8', '1.1.1.1']);
@@ -140,6 +141,11 @@ export const CRITICAL_MIGRATIONS = [
     name: 'AddAdminClosureColumnsToDeliveryChallanItems1795900000000',
     timestamp: 1795900000000,
     MigrationClass: AddAdminClosureColumnsToDeliveryChallanItems1795900000000,
+  },
+  {
+    name: 'AddClosureColumnsToDcReworkItems1796000000000',
+    timestamp: 1796000000000,
+    MigrationClass: AddClosureColumnsToDcReworkItems1796000000000,
   },
 ];
 
