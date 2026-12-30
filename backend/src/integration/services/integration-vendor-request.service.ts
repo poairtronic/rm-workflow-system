@@ -612,12 +612,11 @@ export class IntegrationVendorRequestService {
         where: { verdictId: dto.verdictId },
       });
       if (existingVerdict) {
-        this.assertVerdictPayloadMatches(existingVerdict, {
-          requestId,
-          passedQty,
-          rejectedQty,
-          remarks: normalizedRemarks,
-        });
+        await this.assertVerdictPayloadMatches(
+          queryRunner.manager,
+          existingVerdict,
+          this.buildIncomingVerdictPayload(requestId, dto, passedQty, rejectedQty, normalizedRemarks),
+        );
         response = this.toVerdictResponse(existingVerdict);
         await queryRunner.commitTransaction();
         return response;
@@ -819,12 +818,11 @@ export class IntegrationVendorRequestService {
           .getRepository(VendorDcQcVerdict)
           .findOne({ where: { verdictId: dto.verdictId } });
         if (raced) {
-          this.assertVerdictPayloadMatches(raced, {
-            requestId,
-            passedQty,
-            rejectedQty,
-            remarks: normalizedRemarks,
-          });
+          await this.assertVerdictPayloadMatches(
+            this.dataSource,
+            raced,
+            this.buildIncomingVerdictPayload(requestId, dto, passedQty, rejectedQty, normalizedRemarks),
+          );
           return this.toVerdictResponse(raced);
         }
       }
@@ -857,23 +855,98 @@ export class IntegrationVendorRequestService {
     });
   }
 
-  private assertVerdictPayloadMatches(
+  private buildIncomingVerdictPayload(
+    requestId: string,
+    dto: SubmitQcVerdictDto,
+    passedQty: number,
+    rejectedQty: number,
+    remarks: string | null,
+  ) {
+    return {
+      requestId,
+      dcItemId: dto.dcItemId ?? null,
+      action: dto.action ?? null,
+      quantity: dto.quantity !== undefined && dto.quantity !== null ? Number(dto.quantity) : null,
+      rmVendorId: dto.rmVendorId ?? null,
+      passedQty,
+      rejectedQty,
+      remarks,
+      qcMode: dto.qcMode ?? null,
+      isFinal: dto.isFinal ?? null,
+      reworkRef: dto.reworkRef ?? null,
+      parentReworkRef: dto.parentReworkRef ?? null,
+    };
+  }
+
+  private async assertVerdictPayloadMatches(
+    repoSource: { getRepository: DataSource['getRepository'] },
     existing: VendorDcQcVerdict,
     incoming: {
       requestId: string;
+      dcItemId: string | null;
+      action: QcVerdictAction | null;
+      quantity: number | null;
+      rmVendorId: string | null;
       passedQty: number;
       rejectedQty: number;
       remarks: string | null;
+      qcMode: VendorDcQcMode | null;
+      isFinal: boolean | null;
+      reworkRef: string | null;
+      parentReworkRef: string | null;
     },
-  ): void {
-    const passedMatch = Math.abs(Number(existing.passedQty) - incoming.passedQty) < 0.0001;
-    const rejectedMatch = Math.abs(Number(existing.rejectedQty) - incoming.rejectedQty) < 0.0001;
+  ): Promise<void> {
+    const existingPassed = Number(existing.passedQty);
+    const existingRejected = Number(existing.rejectedQty);
+    const existingTotal = existingPassed + existingRejected;
+
+    const passedMatch = Math.abs(existingPassed - incoming.passedQty) < 0.0001;
+    const rejectedMatch = Math.abs(existingRejected - incoming.rejectedQty) < 0.0001;
+    const quantityMatch =
+      incoming.quantity === null || Math.abs(existingTotal - incoming.quantity) < 0.0001;
+    const dcItemMatch =
+      incoming.dcItemId === null || (existing.challanItemId ?? null) === incoming.dcItemId;
+    const actionMatch = (existing.action ?? null) === incoming.action;
+    const qcModeMatch = (existing.qcMode ?? null) === incoming.qcMode;
+    const isFinalMatch = (existing.isFinal ?? null) === incoming.isFinal;
+    const reworkRefMatch = (existing.reworkRef ?? null) === incoming.reworkRef;
+    const parentReworkRefMatch = (existing.parentReworkRef ?? null) === incoming.parentReworkRef;
     const remarksMatch = (existing.remarks?.trim() || null) === incoming.remarks;
+
+    let rmVendorMatch = true;
+    const shouldCheckRmVendor =
+      incoming.rmVendorId !== null || existing.action === QcVerdictAction.REWORK;
+    if (shouldCheckRmVendor) {
+      let existingSuggestedVendorId: string | null = null;
+      if (
+        existing.action === QcVerdictAction.REWORK &&
+        existing.reworkRef &&
+        typeof repoSource?.getRepository === 'function'
+      ) {
+        const rwRepo = repoSource.getRepository(DcReworkItem);
+        if (rwRepo && typeof rwRepo.findOne === 'function') {
+          const rwRow = await rwRepo.findOne({
+            where: { reworkRef: existing.reworkRef },
+          });
+          existingSuggestedVendorId = rwRow?.suggestedVendorId ?? null;
+        }
+      }
+      rmVendorMatch = (existingSuggestedVendorId ?? null) === incoming.rmVendorId;
+    }
+
     const same =
       existing.requestId === incoming.requestId &&
+      dcItemMatch &&
+      actionMatch &&
+      quantityMatch &&
+      rmVendorMatch &&
       passedMatch &&
       rejectedMatch &&
-      remarksMatch;
+      remarksMatch &&
+      qcModeMatch &&
+      isFinalMatch &&
+      reworkRefMatch &&
+      parentReworkRefMatch;
 
     if (!same) {
       throw new ConflictException({

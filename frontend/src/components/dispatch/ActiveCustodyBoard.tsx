@@ -305,6 +305,13 @@ export function ActiveCustodyBoard({
       );
     }
     if (cat === 'QUALITY_CHECK') {
+      if (getDcQcActionState(dc.items) === 'DO_QC_IN_PRODUCTION') {
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+            Production QC
+          </span>
+        );
+      }
       return (
         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-100 text-purple-800 border border-purple-200 animate-pulse">
           QC Pending

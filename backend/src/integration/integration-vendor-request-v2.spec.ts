@@ -163,6 +163,9 @@ describe('IntegrationVendorRequestService — V0 to V4 rules', () => {
 
     reworkRepo = {
       find: vi.fn(async () => storedReworks),
+      findOne: vi.fn(async ({ where }: any) =>
+        storedReworks.find((rw) => !where?.reworkRef || rw.reworkRef === where.reworkRef) ?? null,
+      ),
     };
 
     verdictRepo = {
@@ -184,6 +187,7 @@ describe('IntegrationVendorRequestService — V0 to V4 rules', () => {
         getRepository: vi.fn((entity) => {
           if (entity === VendorDcRequest) return requestRepo;
           if (entity === VendorDcQcVerdict) return verdictRepo;
+          if (entity === DcReworkItem) return reworkRepo;
           return { findOne: vi.fn(), save: vi.fn(async (d) => d) };
         }),
         findOne: vi.fn(async (entity) => {
@@ -478,30 +482,135 @@ describe('IntegrationVendorRequestService — V0 to V4 rules', () => {
       });
     });
 
-    it('returns cached verdict on idempotent replay and throws 409 on payload mismatch', async () => {
+    it('returns cached verdict on identical idempotent replay and throws 409 on any field mismatch', async () => {
       process.env.VENDOR_DC_V2_ENABLED = 'true';
       storedVerdict = {
         id: 'v-1',
         verdictId: verdictDto.verdictId,
         requestId: storedRequest!.requestId,
+        challanItemId: 'item-1',
         passedQty: 4,
         rejectedQty: 1,
         remarks: verdictDto.remarks,
+        qcMode: VendorDcQcMode.PRODUCTION,
+        action: null,
+        isFinal: true,
+        reworkRef: verdictDto.reworkRef,
+        parentReworkRef: verdictDto.parentReworkRef,
         resultQcPendingQty: 0,
         resultQcPassedQty: 4,
         resultQcRejectedQty: 1,
         resultDcStatus: DeliveryChallanStatus.CLOSED,
       } as VendorDcQcVerdict;
 
-      const replay = await service.submitQcVerdict(storedRequest!.requestId, verdictDto);
+      const replay = await service.submitQcVerdict(storedRequest!.requestId, {
+        ...verdictDto,
+        dcItemId: 'item-1',
+      });
       expect(replay.verdictId).toBe(verdictDto.verdictId);
       expect(deliveryChallanService.qcInspectChallanInTransaction).not.toHaveBeenCalled();
 
+      const mismatches: Array<[string, Record<string, any>]> = [
+        ['passedQty/rejectedQty', { passedQty: 3, rejectedQty: 2 }],
+        ['dcItemId', { dcItemId: '66666666-6666-4666-8666-666666666666' }],
+        ['remarks', { remarks: 'Different remark' }],
+        ['qcMode', { qcMode: VendorDcQcMode.RM }],
+        ['isFinal', { isFinal: false }],
+        ['reworkRef', { reworkRef: '77777777-7777-4777-8777-777777777777' }],
+        ['parentReworkRef', { parentReworkRef: '88888888-8888-4888-8888-888888888888' }],
+        ['action', { action: 'PASS', quantity: 5 }],
+        ['quantity', { quantity: 6 }],
+        ['rmVendorId', { rmVendorId: '99999999-9999-4999-8999-999999999999' }],
+      ];
+
+      for (const [label, override] of mismatches) {
+        await expect(
+          service.submitQcVerdict(storedRequest!.requestId, {
+            ...verdictDto,
+            dcItemId: 'item-1',
+            ...override,
+          }),
+          `Expected 409 VERDICT_PAYLOAD_MISMATCH for differing ${label}`,
+        ).rejects.toMatchObject({
+          response: expect.objectContaining({ code: 'VERDICT_PAYLOAD_MISMATCH' }),
+        });
+      }
+    });
+
+    it('rejects REWORK vs CLOSE_NO_REWORK and differing rmVendorId on duplicate verdictId', async () => {
+      process.env.VENDOR_DC_V2_ENABLED = 'true';
+      const rwRef = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      storedVerdict = {
+        id: 'v-2',
+        verdictId: verdictDto.verdictId,
+        requestId: storedRequest!.requestId,
+        challanItemId: 'item-1',
+        passedQty: 0,
+        rejectedQty: 1,
+        remarks: 'Burr',
+        qcMode: VendorDcQcMode.PRODUCTION,
+        action: 'REWORK',
+        isFinal: true,
+        reworkRef: rwRef,
+        parentReworkRef: null,
+        resultQcPendingQty: 4,
+        resultQcPassedQty: 0,
+        resultQcRejectedQty: 1,
+        resultDcStatus: DeliveryChallanStatus.PARTIALLY_RETURNED,
+      } as VendorDcQcVerdict;
+      storedReworks = [
+        {
+          id: 'rw-match',
+          reworkRef: rwRef,
+          suggestedVendorId: 'vendor-sugg-1',
+        } as any,
+      ];
+
+      // Identical replay succeeds
+      const replay = await service.submitQcVerdict(storedRequest!.requestId, {
+        verdictId: verdictDto.verdictId,
+        dcItemId: 'item-1',
+        action: 'REWORK' as any,
+        quantity: 1,
+        rmVendorId: 'vendor-sugg-1',
+        remarks: 'Burr',
+        qcMode: VendorDcQcMode.PRODUCTION,
+        isFinal: true,
+        reworkRef: rwRef,
+        parentReworkRef: null,
+      });
+      expect(replay.verdictId).toBe(verdictDto.verdictId);
+
+      // Same quantity & rejectedQty, different action (CLOSE_NO_REWORK vs REWORK) -> 409
       await expect(
         service.submitQcVerdict(storedRequest!.requestId, {
-          ...verdictDto,
-          passedQty: 3,
-          rejectedQty: 2,
+          verdictId: verdictDto.verdictId,
+          dcItemId: 'item-1',
+          action: 'CLOSE_NO_REWORK' as any,
+          quantity: 1,
+          remarks: 'Burr',
+          qcMode: VendorDcQcMode.PRODUCTION,
+          isFinal: true,
+          reworkRef: rwRef,
+          parentReworkRef: null,
+        }),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'VERDICT_PAYLOAD_MISMATCH' }),
+      });
+
+      // Same REWORK action, different rmVendorId -> 409
+      await expect(
+        service.submitQcVerdict(storedRequest!.requestId, {
+          verdictId: verdictDto.verdictId,
+          dcItemId: 'item-1',
+          action: 'REWORK' as any,
+          quantity: 1,
+          rmVendorId: 'vendor-sugg-2',
+          remarks: 'Burr',
+          qcMode: VendorDcQcMode.PRODUCTION,
+          isFinal: true,
+          reworkRef: rwRef,
+          parentReworkRef: null,
         }),
       ).rejects.toMatchObject({
         response: expect.objectContaining({ code: 'VERDICT_PAYLOAD_MISMATCH' }),

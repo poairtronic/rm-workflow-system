@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import { Search, PackageCheck, Loader2, Lock, AlertTriangle, ArrowLeft, X, RotateCcw, CheckCircle2, Printer, Trash2 } from 'lucide-react';
 import { deliveryChallanApi } from '../services/api';
 import { vendorMasterApi } from '../services/vendorMaster.service';
+import { getDcQcActionState } from '../utils/vendorDcQcMode';
 import type { DeliveryChallanDto } from '../types/delivery-challan.dto';
 import type { ProcessDcReturnDto } from '../types/dc-return.dto';
 import { ActiveCustodyBoard } from '../components/dispatch/ActiveCustodyBoard';
@@ -45,6 +46,10 @@ export function DockReceiptWorkspace() {
   const [itemToDelete, setItemToDelete] = useState<{ itemId: string; itemLabel: string } | null>(null);
 
   const handleInspectQc = (dc: DeliveryChallanDto) => {
+    if (getDcQcActionState(dc.items) === 'DO_QC_IN_PRODUCTION') {
+      toast('Do the QC in Production', { icon: 'ℹ️' });
+      return;
+    }
     setSelectedQcDc(dc);
     setIsQcModalOpen(true);
   };

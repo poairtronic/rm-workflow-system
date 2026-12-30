@@ -43,6 +43,7 @@ import {
   collapseSetDisplayLines,
   extractGradeTag,
   gradesMatchExact,
+  normMatchText,
   productsMatchForAutoLink,
   roundDcQty,
 } from './utils/vendor-dc-match.util.js';
@@ -3343,12 +3344,14 @@ export class DeliveryChallanService {
     const resolveEffectiveRequestIdForItem = (item: DeliveryChallanItem): string | null => {
       if (item.requestId) return item.requestId;
       if (linkedReworkLinks.length === 0) return null;
+      const itemPartNameNorm = normMatchText(item.partName);
+      const itemPartNumberNorm = normMatchText(item.partNumber);
       const matched =
         linkedReworkLinks.find(
           (rw) =>
             (rw.productId && rw.productId === item.productId) ||
-            (rw.productName && rw.productName === item.partName) ||
-            (rw.partNumber && rw.partNumber === item.partNumber),
+            (rw.productName && itemPartNameNorm && normMatchText(rw.productName) === itemPartNameNorm) ||
+            (rw.partNumber && itemPartNumberNorm && normMatchText(rw.partNumber) === itemPartNumberNorm),
         ) ??
         (linkedReworkLinks.length === 1 && challan.items.length === 1
           ? linkedReworkLinks[0]
@@ -3364,7 +3367,7 @@ export class DeliveryChallanService {
       ),
     );
     const requestByRequestId = new Map<string, VendorDcRequest>();
-    if (allLinkedRequestIds.length > 0 && (v2Enabled || process.env.INTEGRATION_QC_VERDICT_ENABLED === 'true')) {
+    if (allLinkedRequestIds.length > 0) {
       const reqRows = await manager.getRepository(VendorDcRequest).find({
         where: { requestId: In(allLinkedRequestIds) },
       });
@@ -3384,16 +3387,21 @@ export class DeliveryChallanService {
             .filter((rid): rid is string => Boolean(rid)),
         ),
       );
+      // Always block manual RM QC for PRODUCTION-mode requests (including mixed & rework DCs),
+      // even if VENDOR_DC_V2_ENABLED drifts off.
+      for (const rid of submittedRequestIds) {
+        const req = requestByRequestId.get(rid);
+        if (req?.qcMode === VendorDcQcMode.PRODUCTION) {
+          throw new ConflictException({
+            code: 'PRODUCTION_MODE_QC_MANAGED_BY_PRODUCTION',
+            message: `Manual QC is blocked for PRODUCTION-mode vendor DC request ${req.requestId}; do the QC in Production`,
+          });
+        }
+      }
       if (v2Enabled) {
         for (const rid of submittedRequestIds) {
           const req = requestByRequestId.get(rid);
           if (!req) continue;
-          if (req.qcMode === VendorDcQcMode.PRODUCTION) {
-            throw new ConflictException({
-              code: 'PRODUCTION_MODE_QC_MANAGED_BY_PRODUCTION',
-              message: `Manual QC is blocked for PRODUCTION-mode vendor DC request ${req.requestId}; RM handles return only`,
-            });
-          }
           // qcMode overrides verificationMode: RM and BOTH allow manual RM QC.
           // Only legacy requests (qcMode == null) fall back to INTEGRATION_QC_VERDICT_ENABLED + SINGLE guard.
           if (

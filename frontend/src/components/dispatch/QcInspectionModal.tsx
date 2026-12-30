@@ -50,11 +50,12 @@ export function QcInspectionModal({ isOpen, onClose, dc, onSuccess }: QcInspecti
   const isSpl = dc?.type === 'SPL_PROCESS' || (dc as any)?.dcType === 'SPL_PROCESS';
   const isType1 = dc?.type === 'PRODUCTION_PROCESS_OUTWARD' || isSpl;
 
-  // Initialize line items state when modal opens
+  // Initialize line items state when modal opens (exclude PRODUCTION-mode lines)
   useEffect(() => {
     if (!dc || !dc.items) return;
     const initial: Record<string, ItemQcState> = {};
     dc.items.forEach((item) => {
+      if (isProductionQcMode(item.qcMode)) return;
       const pendingQc = Number(item.qcPendingQty || 0);
       initial[item.id] = {
         itemId: item.id,

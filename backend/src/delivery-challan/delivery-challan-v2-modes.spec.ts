@@ -340,6 +340,116 @@ describe('DeliveryChallanService — V1-V4 Vendor DC Rules', () => {
       });
     });
 
+    it('blocks manual RM QC on PRODUCTION line even when VENDOR_DC_V2_ENABLED=false', async () => {
+      process.env.VENDOR_DC_V2_ENABLED = 'false';
+      setupChallanWithReq(VendorDcQcMode.PRODUCTION);
+
+      await expect(
+        service.qcInspectChallanInTransaction(
+          mockQueryRunner.manager,
+          'dc-1',
+          { items: [{ itemId: 'item-1', passedQty: 5, rejectedQty: 0 }] },
+          'user-1',
+          { source: 'manual' },
+        ),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'PRODUCTION_MODE_QC_MANAGED_BY_PRODUCTION' }),
+      });
+    });
+
+    it('mixed DC (PRODUCTION + RM): blocks PRODUCTION line alone or combined, allows RM line only', async () => {
+      process.env.VENDOR_DC_V2_ENABLED = 'true';
+      const prodReqId = '11111111-1111-4111-8111-111111111111';
+      const rmReqId = '22222222-2222-4222-8222-222222222222';
+      const prodItem: any = {
+        id: 'item-prod',
+        challanId: 'dc-mix',
+        requestId: prodReqId,
+        scId: 'sc-1',
+        productId: 'prod-1',
+        product: { id: 'prod-1', name: 'Part A', uom: 'PCS' },
+        quantityDispatched: 5,
+        actualReceivedQty: 5,
+        qcPendingQty: 5,
+        qcPassedQty: 0,
+        qcRejectedQty: 0,
+      };
+      const rmItem: any = {
+        id: 'item-rm',
+        challanId: 'dc-mix',
+        requestId: rmReqId,
+        scId: 'sc-1',
+        productId: 'prod-2',
+        product: { id: 'prod-2', name: 'Part B', uom: 'PCS' },
+        quantityDispatched: 3,
+        actualReceivedQty: 3,
+        qcPendingQty: 3,
+        qcPassedQty: 0,
+        qcRejectedQty: 0,
+      };
+      const mixedChallan: any = {
+        id: 'dc-mix',
+        challanNumber: 'SDC/2627/0055',
+        type: DeliveryChallanType.PRODUCTION_PROCESS_OUTWARD,
+        status: DeliveryChallanStatus.PARTIALLY_RETURNED,
+        vendorId: 'vendor-1',
+        vendor: { id: 'vendor-1', name: 'Abi Vendor' },
+        items: [prodItem, rmItem],
+      };
+      savedItems = [prodItem, rmItem];
+      requestMap.set(prodReqId, {
+        id: 'rp',
+        requestId: prodReqId,
+        qcMode: VendorDcQcMode.PRODUCTION,
+        verificationMode: VendorDcVerificationMode.DUAL,
+        status: VendorDcRequestStatus.DC_RAISED,
+      } as any);
+      requestMap.set(rmReqId, {
+        id: 'rr',
+        requestId: rmReqId,
+        qcMode: VendorDcQcMode.RM,
+        verificationMode: VendorDcVerificationMode.SINGLE,
+        status: VendorDcRequestStatus.DC_RAISED,
+      } as any);
+      mockQueryRunner.manager.findOne = vi.fn(async (entity) => {
+        if (entity === DeliveryChallan) return mixedChallan;
+        return null;
+      });
+
+      // Submitting both PRODUCTION + RM together -> 409
+      await expect(
+        service.qcInspectChallanInTransaction(
+          mockQueryRunner.manager,
+          'dc-mix',
+          {
+            items: [
+              { itemId: 'item-prod', passedQty: 5, rejectedQty: 0 },
+              { itemId: 'item-rm', passedQty: 3, rejectedQty: 0 },
+            ],
+          },
+          'user-1',
+          { source: 'manual' },
+        ),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'PRODUCTION_MODE_QC_MANAGED_BY_PRODUCTION' }),
+      });
+      expect(rmItem.qcPendingQty).toBe(3);
+      expect(prodItem.qcPendingQty).toBe(5);
+
+      // Submitting only RM line succeeds and leaves PRODUCTION line untouched
+      const res = await service.qcInspectChallanInTransaction(
+        mockQueryRunner.manager,
+        'dc-mix',
+        { items: [{ itemId: 'item-rm', passedQty: 3, rejectedQty: 0 }] },
+        'user-1',
+        { source: 'manual' },
+      );
+      expect(rmItem.qcPassedQty).toBe(3);
+      expect(rmItem.qcPendingQty).toBe(0);
+      expect(prodItem.qcPendingQty).toBe(5);
+      expect(res.challan.status).toBe(DeliveryChallanStatus.PARTIALLY_RETURNED);
+    });
+
     it('records RM entry only in BOTH mode without mutating custody, rework, or DC status', async () => {
       process.env.VENDOR_DC_V2_ENABLED = 'true';
       const { item, req } = setupChallanWithReq(VendorDcQcMode.BOTH, 5);
