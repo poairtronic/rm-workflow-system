@@ -90,9 +90,9 @@ export class CreateDraftRmDto {
   @MaxLength(150)
   customerName?: string;
 
-  @IsOptional()
+  @IsNotEmpty({ message: 'PO Received Date is required.' })
   @IsDateString()
-  poReceivedDate?: string | null;
+  poReceivedDate!: string;
 
   @IsArray()
   @ValidateNested({ each: true })

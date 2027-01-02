@@ -56,5 +56,40 @@ describe('date-only utilities', () => {
       ],
     });
     expect(await validate(validDraft)).toHaveLength(0);
+
+    const missingDateDraft = plainToInstance(CreateDraftRmDto, {
+      poNumber: 'PO-1',
+      scs: [
+        {
+          scNumber: 'SC-1',
+          productName: 'Valve',
+          items: [
+            {
+              productId: '550e8400-e29b-41d4-a716-446655440000',
+              quantity: 1,
+            },
+          ],
+        },
+      ],
+    });
+    expect((await validate(missingDateDraft)).length).toBeGreaterThan(0);
+
+    const nullDateDraft = plainToInstance(CreateDraftRmDto, {
+      poNumber: 'PO-1',
+      poReceivedDate: null,
+      scs: [
+        {
+          scNumber: 'SC-1',
+          productName: 'Valve',
+          items: [
+            {
+              productId: '550e8400-e29b-41d4-a716-446655440000',
+              quantity: 1,
+            },
+          ],
+        },
+      ],
+    });
+    expect((await validate(nullDateDraft)).length).toBeGreaterThan(0);
   });
 });
